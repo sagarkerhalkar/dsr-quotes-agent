@@ -45,7 +45,7 @@ if (-not (Test-Path "$Here\.env")) {
     Start-Process notepad "$Here\.env" -Wait
 }
 $envText = Get-Content "$Here\.env" -Raw
-foreach ($k in "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IG_USER_ID", "IG_ACCESS_TOKEN", "IMGBB_API_KEY") {
+foreach ($k in "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IG_USER_ID", "IG_ACCESS_TOKEN") {
     if ($envText -notmatch "(?m)^$k=\S+") { Say "     Missing: $k  (open .env in Notepad and fill it, then run this again)" Red; exit 1 }
 }
 Say "     Keys look filled in." Green

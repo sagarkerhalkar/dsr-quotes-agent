@@ -289,12 +289,23 @@ def notify(msg):
 
 # ---------------------------------------------------------------- 4. Approve -> Instagram
 def public_url(path):
-    """Instagram needs a public image URL. Uploads to imgbb (free key at api.imgbb.com)."""
+    """Instagram needs a public image URL. Uses imgbb if IMGBB_API_KEY is set,
+    otherwise catbox.moe (free, no key needed)."""
     import base64
+    if E("IMGBB_API_KEY"):
+        try:
+            with open(path, "rb") as f:
+                r = requests.post("https://api.imgbb.com/1/upload", data={
+                    "key": E("IMGBB_API_KEY"), "image": base64.b64encode(f.read())}, timeout=60).json()
+            return r["data"]["url"]
+        except Exception as e:
+            print("imgbb failed, trying catbox:", e)
     with open(path, "rb") as f:
-        r = requests.post("https://api.imgbb.com/1/upload", data={
-            "key": E("IMGBB_API_KEY"), "image": base64.b64encode(f.read())}).json()
-    return r["data"]["url"]
+        r = requests.post("https://catbox.moe/user/api.php", data={"reqtype": "fileupload"},
+                          files={"fileToUpload": (Path(path).name, f, "image/jpeg")}, timeout=60)
+    url = r.text.strip()
+    if not url.startswith("https://"): raise RuntimeError(f"Image upload failed: {url[:200]}")
+    return url
 
 def post_to_instagram(path, caption):
     ig, tok = E("IG_USER_ID"), E("IG_ACCESS_TOKEN")

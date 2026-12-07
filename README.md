@@ -14,7 +14,7 @@ Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-s
 ## One-time setup (about 1 hour)
 1. **Install:** Python 3.10+, then `pip install -r requirements.txt`
 2. **Copy** `.env.example` to `.env` and fill in the keys below.
-3. **Claude key:** console.anthropic.com → API Keys.
+3. **AI key (optional, free):** without any key the agent runs FREE from `quotes_bank.json` (130 ready quotes, 10 new per day). For Hinglish → English + Hindi, 🔄 Change and YouTube reading, add a free Gemini key from aistudio.google.com → *Get API key*. Later, a paid Claude key (console.anthropic.com) can replace it for better quality.
 4. **YouTube key:** Google Cloud Console → enable "YouTube Data API v3" → create API key. Check the channel handles in `YOUTUBE_HANDLES`.
 5. **Telegram bot (main channel):** message @BotFather → `/newbot` → copy the token. Send your bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` to see your `chat.id`.
 6. **Instagram:** switch @digrajsir.says to a Professional (Creator/Business) account and link it to a Facebook Page. In developers.facebook.com create an app, add *Instagram Graph API*, generate a long-lived token with `instagram_basic, instagram_content_publish, pages_show_list`. Get `IG_USER_ID` from `/me/accounts?fields=instagram_business_account`.
@@ -25,6 +25,7 @@ Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-s
 ## Files
 - `agent.py` – fetching, quote writing, approvals, Instagram posting
 - `render.py` – the image template (`python render.py "text" out.jpg` to make one by hand)
+- `quotes_bank.json` – ready-made quotes for free mode (add your own lines anytime)
 - `channels.json` – which YouTube channels the agent reads (only Digraj sir's are switched on)
 - `assets/header.png` – DSR photo, name, handle and blue tick taken from your sample post
 - `queue.json` – log of every quote and whether it was posted, rejected or pending

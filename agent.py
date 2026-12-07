@@ -109,13 +109,7 @@ Transcript:
 {text}"""
 
 def write_quotes(title, text, n=3):
-    r = requests.post("https://api.anthropic.com/v1/messages", headers={
-        "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
-        "content-type": "application/json"}, json={
-        "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 800,
-        "messages": [{"role": "user", "content": PROMPT.format(n=n, title=title, text=text or "(no transcript - use the title)")}]
-    }).json()
-    raw = r["content"][0]["text"].strip()
+    raw = ai(PROMPT.format(n=n, title=title, text=text or "(no transcript - use the title)"))
     raw = raw[raw.find("["): raw.rfind("]") + 1]
     return json.loads(raw)
 
@@ -125,17 +119,55 @@ HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, ofte
 Turn it into a short, punchy one-liner (max 25 words) in Digraj sir's voice, keeping the meaning.
 Return ONLY JSON: {{"english": "...", "hindi": "... (pure Hindi in Devanagari script)"}}"""
 
-def claude(prompt, max_tokens=800):
-    r = requests.post("https://api.anthropic.com/v1/messages", headers={
-        "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
-        "content-type": "application/json"}, json={
-        "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": max_tokens,
-        "messages": [{"role": "user", "content": prompt}]}).json()
-    return r["content"][0]["text"].strip()
+# ---- AI: Claude (paid) -> Gemini (free tier) -> none (quote bank only) ----
+class NoAI(Exception): pass
+
+def has_ai():
+    return bool(E("ANTHROPIC_API_KEY") or E("GEMINI_API_KEY"))
+
+def ai(prompt, max_tokens=800):
+    if E("ANTHROPIC_API_KEY"):
+        r = requests.post("https://api.anthropic.com/v1/messages", headers={
+            "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
+            "content-type": "application/json"}, json={
+            "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}]}).json()
+        return r["content"][0]["text"].strip()
+    if E("GEMINI_API_KEY"):  # free key from aistudio.google.com
+        model = E("GEMINI_MODEL", "gemini-flash-latest")
+        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                          headers={"x-goog-api-key": E("GEMINI_API_KEY")},
+                          json={"contents": [{"parts": [{"text": prompt}]}]}).json()
+        return r["candidates"][0]["content"]["parts"][0]["text"].strip()
+    raise NoAI()
+
+claude = ai  # old name
+
+# ---- Quote bank: free, no key needed -----------------------------------------
+BANK_FILE, BANK_USED = HERE / "quotes_bank.json", HERE / "bank_used.json"
+
+def from_bank(n, lang=None):
+    bank = json.loads(BANK_FILE.read_text())
+    used = set(load(BANK_USED, []))
+    langs = [lang] if lang else ["english", "hindi"]
+    pool = [q for l in langs for q in bank.get(l, []) if q not in used]
+    if lang is None:  # mostly English, about 1 in 4 Hindi
+        en = [q for q in pool if q in bank["english"]]; hi = [q for q in pool if q in bank["hindi"]]
+        k_hi = min(len(hi), n // 4); pool = hi[:k_hi] + en[:n - k_hi]
+    pick = pool[:n]
+    save(BANK_USED, list(used | set(pick)))
+    if len(pick) < n: notify("📚 Quote bank is running low — add more lines to quotes_bank.json.")
+    return pick
+
+def is_hindi(t):
+    return any("\u0900" <= c <= "\u097f" for c in t)
 
 def from_hinglish(text, via):
     """Your Hinglish idea -> an English card AND a Hindi card, both sent for approval."""
-    raw = claude(HINGLISH_PROMPT.format(text=text))
+    if not has_ai():  # free mode without a key: use your words exactly
+        notify("ℹ️ No AI key set, so I used your words exactly. Add a free GEMINI_API_KEY for English + Hindi versions.")
+        return add_to_queue(text, f"Your text ({via})")
+    raw = ai(HINGLISH_PROMPT.format(text=text))
     out = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
     lang = E("HINGLISH_OUTPUT", "both")  # both | english | hindi
     if lang in ("both", "english"): add_to_queue(out["english"], f"Your idea ({via}) - English")
@@ -149,6 +181,13 @@ in the same language as the original (English, or Hindi in Devanagari). No hasht
 no fake facts. Return ONLY the line."""
 
 def daily_run():
+    try:
+        _daily_run()
+    except Exception as e:
+        print("daily_run error, using quote bank:", e)
+        for q in from_bank(int(E("QUOTES_PER_DAY", "10"))): add_to_queue(q, "Quote bank")
+
+def _daily_run():
     """Makes QUOTES_PER_DAY samples (10-25). You approve the best ones; only
     DAILY_POST_LIMIT of them can go live each day."""
     target = max(1, min(25, int(E("QUOTES_PER_DAY", "10"))))
@@ -156,6 +195,9 @@ def daily_run():
     made = 0
     notify(f"🌅 Good morning! Making {target} samples for today. "
             f"Tap ✅ on the best {E('DAILY_POST_LIMIT', '2')}, 🔄 to get a new version, ❌ to drop.")
+    if not has_ai() or not E("YOUTUBE_API_KEY"):
+        for q in from_bank(target): add_to_queue(q, "Quote bank")
+        return
     for v in latest_videos():
         if made >= target: break
         if v["id"] in seen: continue
@@ -163,9 +205,8 @@ def daily_run():
             add_to_queue(q, f"YouTube: {v['title']} (youtu.be/{v['id']})"); made += 1
         seen.append(v["id"])
     save(SEEN_FILE, seen)
-    if made < target:  # not enough new videos: fill the rest from the general theme
-        for q in write_quotes("General social science + motivation (no new video)", "", n=target - made):
-            add_to_queue(q, "General theme"); made += 1
+    if made < target:  # not enough new videos: fill the rest from the quote bank
+        for q in from_bank(target - made): add_to_queue(q, "Quote bank"); made += 1
 
 # ---------------------------------------------------------------- 3. Previews (Telegram + WhatsApp)
 def send_preview(qid, text, path, source):
@@ -285,7 +326,12 @@ def handle_decision(data, who):
     if action == "no":
         return notify(f"❌ Rejected {qid} ({who}). Not posted.")
     if action == "re":
-        new = claude(CHANGE_PROMPT.format(old=item["text"])).strip().strip('"')
+        if has_ai():
+            new = ai(CHANGE_PROMPT.format(old=item["text"])).strip().strip('"')
+        else:
+            got = from_bank(1, "hindi" if is_hindi(item["text"]) else "english")
+            if not got: return notify("📚 No more quotes in the bank for a new version.")
+            new = got[0]
         add_to_queue(new, f"New version of {qid} ({who})")
         return
     try:
@@ -319,7 +365,7 @@ def telegram_loop():
                 if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
                 elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
                 elif t.startswith("/run"): threading.Thread(target=daily_run).start()
-                elif t.startswith("/change "): add_to_queue(claude(CHANGE_PROMPT.format(old=t[8:].strip())).strip().strip('"'), "Changed by you")
+                elif t.startswith("/change ") and has_ai(): add_to_queue(ai(CHANGE_PROMPT.format(old=t[8:].strip())).strip().strip('"'), "Changed by you")
                 elif t.startswith("/start") or t.startswith("/help"):
                     tg_text("/quote <idea in Hinglish> – I make English + Hindi versions\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"

@@ -298,7 +298,7 @@ def public_url(path):
 
 def post_to_instagram(path, caption):
     ig, tok = E("IG_USER_ID"), E("IG_ACCESS_TOKEN")
-    GRAPH = f"https://{E('IG_API_HOST', 'graph.instagram.com')}/v21.0"  # Instagram Login route, no FB Page needed
+    GRAPH = f"https://{E('IG_API_HOST', 'graph.facebook.com')}/v21.0"  # Unified login (system-user token)
     c = requests.post(f"{GRAPH}/{ig}/media", data={"image_url": public_url(path),
                       "caption": caption, "access_token": tok}).json()
     if "id" not in c: raise RuntimeError(c)

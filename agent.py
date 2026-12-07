@@ -228,7 +228,7 @@ def polish(lines, keep_all=False, best=None):
     keep_all=True: only correct mistakes, never drop (for the user's own ideas)."""
     lines = [l for l in lines if l]
     if not lines or not has_ai(): return lines
-    prompt = EDITOR_PROMPT.format(lines="\n".join(f"- {l}" for l in lines))
+    prompt = EDITOR_PROMPT.format(lines="\n".join(f"- {l}" for l in lines)) + taste_note()
     if keep_all:
         prompt = prompt.replace("3. REMOVE lines", "3. Do NOT remove any line; just improve lines").replace(
             "(it may be shorter than the input)", "(same number of lines, same order)")
@@ -242,6 +242,9 @@ def polish(lines, keep_all=False, best=None):
         if ENGLISH_ONLY: out = [x for x in out if not is_hindi(x)]
         if keep_all and len(out) != len(lines): return lines
         print(f"editor: kept {len(out)} of {len(lines)}", flush=True)
+        if not keep_all:
+            before = len(out); out = [x for x in out if not too_close_to_rejected(x)]
+            if len(out) < before: print(f"learning: dropped {before - len(out)} line(s) similar to ones you rejected", flush=True)
         return out
     except Exception as e:
         print("editor failed, keeping lines:", str(e)[:120], flush=True)
@@ -273,19 +276,58 @@ Do NOT repeat or closely copy any of these recent lines:
 
 Return ONLY a JSON list of {n} strings."""
 
+# ---------------------------------------------------------------- learning from your choices
+# ✅ posted = liked (write more like these); ❌ rejected / 🔄 changed = disliked (never again, nothing similar)
+TASTE_FILE = HERE / "taste.json"
+
+def taste():
+    t = load(TASTE_FILE, {})
+    return t.setdefault("liked", []), t.setdefault("disliked", []), t
+
+def remember(kind, text):
+    if not text: return
+    with lock:
+        liked, disliked, t = taste()
+        lst = liked if kind == "liked" else disliked
+        if text not in lst: lst.append(text)
+        t["liked"], t["disliked"] = liked[-80:], disliked[-300:]
+        save(TASTE_FILE, t)
+
+def _norm(x):
+    return " ".join("".join(ch.lower() if ch.isalnum() else " " for ch in x).split())
+
+def too_close_to_rejected(line):
+    import difflib
+    n = _norm(line)
+    return any(difflib.SequenceMatcher(None, n, _norm(d)).ratio() > 0.72 for d in taste()[1])
+
+def taste_note():
+    liked, disliked, _ = taste()
+    out = ""
+    if liked:
+        out += ("\nTHE FOUNDER APPROVED AND POSTED THESE - learn exactly what he likes and write at this level "
+                "(never copy them):\n" + "\n".join(f'- "{x}"' for x in liked[-15:]))
+    if disliked:
+        out += ("\nTHE FOUNDER REJECTED THESE - understand why and never write anything similar in idea, "
+                "wording or tone:\n" + "\n".join(f'- "{x}"' for x in disliked[-30:]))
+    return out
+
+def voice_now():
+    return VOICE + taste_note()
+
 def recent_texts(k=60):
     return [v["text"] for v in list(load(QUEUE_FILE, {}).values())[-k:]]
 
 def write_original(n):
     avoid = "\n".join("- " + t for t in recent_texts()) or "(none yet)"
     hindi = "none (English only)" if ENGLISH_ONLY else E("HINDI_SHARE", "1 in 5")
-    raw = ai(ORIGINAL_PROMPT.format(voice=VOICE, n=min(30, n * 3), hindi=hindi, avoid=avoid), max_tokens=3000)
+    raw = ai(ORIGINAL_PROMPT.format(voice=voice_now(), n=min(30, n * 3), hindi=hindi, avoid=avoid), max_tokens=3000)
     seen = set(recent_texts(500))
     lines = [t for t in parse_lines(raw) if t not in seen]
     return polish(lines, best=n)[:n]
 
 def write_quotes(title, text, n=3):
-    raw = ai(PROMPT.format(voice=VOICE, n=n * 3, title=title, text=text or "(no transcript - use the title)"), max_tokens=2000)
+    raw = ai(PROMPT.format(voice=voice_now(), n=n * 3, title=title, text=text or "(no transcript - use the title)"), max_tokens=2000)
     return polish(parse_lines(raw), best=n)[:n]
 
 HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
@@ -361,7 +403,7 @@ def from_bank(n, lang=None):
     used = set(load(BANK_USED, []))
     if lang is None and ENGLISH_ONLY: lang = "english"
     langs = [lang] if lang else ["english", "hindi"]
-    pool = [q for l in langs for q in bank.get(l, []) if q not in used]
+    pool = [q for l in langs for q in bank.get(l, []) if q not in used and not too_close_to_rejected(q)]
     if lang is None:  # mostly English, about 1 in 4 Hindi
         en = [q for q in pool if q in bank["english"]]; hi = [q for q in pool if q in bank["hindi"]]
         k_hi = min(len(hi), n // 4); pool = hi[:k_hi] + en[:n - k_hi]
@@ -386,7 +428,7 @@ def _from_hinglish(text, via):
     if not has_ai():  # free mode without a key: use your words exactly
         notify("ℹ️ No AI key set, so I used your words exactly. Add a free GEMINI_API_KEY for English + Hindi versions.")
         return add_to_queue(text, f"Your text ({via})")
-    raw = ai(HINGLISH_PROMPT.format(text=text, voice=VOICE))
+    raw = ai(HINGLISH_PROMPT.format(text=text, voice=voice_now()))
     out = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
     out = {k: clean_line(v) for k, v in out.items()}
     out["english"], out["hindi"] = (polish([out["english"], out["hindi"]], keep_all=True) + [out["english"], out["hindi"]])[:2]
@@ -401,7 +443,7 @@ Write ONE new, clearly better and different line on a similar idea, at the stand
 in the same language as the original (English, or Hindi in Devanagari). Return ONLY the line."""
 
 def change_line(old):
-    new = clean_line(ai(CHANGE_PROMPT.format(voice=VOICE, old=old)).strip().splitlines()[0])
+    new = clean_line(ai(CHANGE_PROMPT.format(voice=voice_now(), old=old)).strip().splitlines()[0])
     return (polish([new], keep_all=True) or [new])[0]
 
 PROGRESS = {"busy": False, "step": "", "since": None}
@@ -644,7 +686,11 @@ MUSIC_BAD_WORDS = ["dance", "party", "club", "dj", "remix", "bass", "drop", "pho
 def music_score(a):
     t = f"{a.get('title', '')} {a.get('display_artist', '')}".lower()
     if any(w in t for w in MUSIC_BAD_WORDS): return -100
-    return 3 * sum(w in t for w in MUSIC_GOOD_WORDS) + 2 * a.get("_hits", 1)
+    fav, block, p = music_prefs()
+    if str(a.get("audio_id")) in block: return -100
+    liked_artists = {x.get("artist", "").lower() for x in p.get("liked", [])} | {v.get("artist", "").lower() for v in fav.values()}
+    bonus = 6 if a.get("display_artist", "").lower() in liked_artists - {""} else 0
+    return 3 * sum(w in t for w in MUSIC_GOOD_WORDS) + 2 * a.get("_hits", 1) + bonus
 
 def music_candidates():
     tok, ig, found = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), {}
@@ -676,6 +722,27 @@ Reply with ONLY the number of the best track. If none of them is calm and motiva
 _music_cache = {"t": 0, "list": []}
 MUSIC_PREFS = HERE / "music_prefs.json"   # {"fav": {id: {title, artist}}, "block": [ids]}
 
+def music_taste_note():
+    fav, block, p = music_prefs()
+    liked = [f"{x.get('title','')} - {x.get('artist','')}" for x in p.get("liked", [])[-10:]]
+    liked += [f"{v.get('title','')} - {v.get('artist','')}" for v in list(fav.values())[-10:]]
+    return ("\nSongs the founder approved before (choose the closest in mood and style): " + "; ".join(liked)) if liked else ""
+
+def remember_song(kind, m):
+    """🎵 Change music = never use that song again. Posted songs guide the next choices."""
+    fav, block, p = music_prefs()
+    i = str(m.get("audio_id", ""))
+    if not i: return
+    if kind == "disliked":
+        fav.pop(i, None)
+        if i not in block: block.append(i)
+    else:
+        liked = p.setdefault("liked", [])
+        if not any(x.get("audio_id") == i for x in liked):
+            liked.append({"audio_id": i, "title": m.get("title", ""), "artist": m.get("artist", m.get("display_artist", ""))})
+        p["liked"] = liked[-30:]
+    save(MUSIC_PREFS, p)
+
 def music_prefs():
     p = load(MUSIC_PREFS, {})
     return p.setdefault("fav", {}), p.setdefault("block", []), p
@@ -701,7 +768,7 @@ def pick_music(quote, avoid=None):
         menu = "\n".join(f"{i}. {c.get('title','?')} - {c.get('display_artist','')} (found via: {c['_query']})"
                          for i, c in enumerate(fresh[:20], 1))
         try:
-            num = int("".join(ch for ch in ai(MUSIC_PICK_PROMPT.format(quote=quote, menu=menu))[:4] if ch.isdigit()))
+            num = int("".join(ch for ch in ai(MUSIC_PICK_PROMPT.format(quote=quote, menu=menu) + music_taste_note())[:4] if ch.isdigit()))
             if num == 0:   # AI says none fits: only keep a track whose name is clearly calm/motivational
                 if music_score(choice) < 5: return None
             choice = fresh[:20][num - 1]
@@ -756,6 +823,7 @@ def handle_decision(data, who):
             return notify(f"{qid}: already handled or not found.")
         if action == "mu":
             cur = (item.get("music") or {}).get("audio_id")
+            if item.get("music"): remember_song("disliked", item["music"])
             threading.Thread(target=lambda: (attach_music(qid, item["text"], avoid=cur),
                                              resend_one(qid))).start()
             return
@@ -768,8 +836,10 @@ def handle_decision(data, who):
                               f"{qid} stays saved; tap ✅ on it again tomorrow.")
         item["status"] = {"ok": "approved", "no": "rejected", "re": "changed"}[action]
         save(QUEUE_FILE, q)
+    if action in ("no", "re"):
+        remember("disliked", item["text"])
     if action == "no":
-        return notify(f"❌ Rejected {qid} ({who}). Not posted.")
+        return notify(f"❌ Rejected {qid} ({who}). Not posted. I'll avoid lines like it.")
     if action == "re":
         if has_ai():
             try:
@@ -790,7 +860,10 @@ def handle_decision(data, who):
         pid, how = publish(item, caption.strip())
         with lock:
             q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid
+            m = q[qid].get("music")
             q[qid]["posted_on"] = dt.datetime.now(IST).date().isoformat(); save(QUEUE_FILE, q)
+        remember("liked", item["text"])
+        if m and "Reel" in how: remember_song("liked", m)
         notify(f"✅ Posted to Instagram {how} ({who}): \"{item['text']}\"")
     except Exception as e:
         with lock:
@@ -926,7 +999,7 @@ def portal():
     cards = "".join(
         f"<div class=card><img src='/img/{k}'><p>{escape(v['text'])}</p><small>{escape(v.get('source',''))}</small><br>"
         + (f"<p>🎵 <b>{escape(v['music']['title'])}</b> - {escape(v['music']['artist'])}</p>"
-           + (f"<audio controls preload=none src='{escape(v['music']['preview'])}' style='width:100%'></audio>" if v['music'].get('preview') else "")
+           + (f"<audio controls preload=none data-max='{E("REEL_SECONDS","8")}' src='{escape(v['music']['preview'])}' style='width:100%'></audio><br><small>Plays the {E("REEL_SECONDS","8")} seconds used in the post</small>" if v['music'].get('preview') else "")
            + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else "")
         + f"{btn(k,'ok','✅ Post','#1a7f37')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
         for k, v in pending) or "<p>No cards waiting. Make some below 👇</p>"
@@ -957,7 +1030,8 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 {form("limit", f"<input type=text name=n value='{post_limit()}' style='width:60px'> <button style='background:#555'>Save</button></form>")}
 <h3>Recently posted</h3><ul>{done or "<li>Nothing yet</li>"}</ul>
 <p style=color:#777>Only works on this computer. Page refreshes every minute. Telegram buttons still work too.</p>
-</body></html>"""
+<script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
+if(a.currentTime>=parseFloat(a.dataset.max||'8')){{a.pause();a.currentTime=0;}}}});}});</script></body></html>"""
 
 def _check():
     if request.form.get("t") != PORTAL_TOKEN: return False
@@ -1015,7 +1089,7 @@ def music_page():
                                      f"<input type=hidden name=preview value='{escape(a.get('download_url') or '')}'>"
                                      f"<input type=hidden name=a value={act}><button style='background:{col}'>{label}</button></form>")
         star = "⭐ " if i in fav else ""
-        player = f"<audio controls preload=none src='{escape(a['download_url'])}'></audio>" if a.get("download_url") else "<i>no preview</i>"
+        player = f"<audio controls preload=none data-max='{E('REEL_SECONDS','8')}' src='{escape(a['download_url'])}'></audio>" if a.get("download_url") else "<i>no preview</i>"
         return (f"<tr><td>{star}<b>{escape(a.get('title','?'))}</b><br><small>{escape(a.get('display_artist',''))}</small></td>"
                 f"<td>{player}</td><td>{b('fav','⭐ Use','#1a7f37')} {b('block','🚫 Never','#a40e26')}"
                 f"{' ' + b('unfav','Remove ⭐','#555') if i in fav else ''}</td></tr>")
@@ -1027,7 +1101,8 @@ def music_page():
 color:#eee;padding:24px;max-width:1100px;margin:auto}} td{{padding:8px;border-bottom:1px solid #333}}
 button{{color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}}</style></head><body>
 <p><a href=/ style=color:#8ab4f8>← back</a></p><h2>🎵 Music library</h2><p><b>{note}</b> Blocked songs are never used.</p>
-<h3>Your ⭐ songs</h3><ul>{favs}</ul><h3>Calm tracks Instagram offers (listen and decide)</h3><table>{rows}</table></body></html>"""
+<h3>Your ⭐ songs</h3><ul>{favs}</ul><h3>Calm tracks Instagram offers (listen and decide)</h3><table>{rows}</table><script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
+if(a.currentTime>=parseFloat(a.dataset.max||'8')){{a.pause();a.currentTime=0;}}}});}});</script></body></html>"""
 
 @app.post("/musicpref")
 def music_pref():

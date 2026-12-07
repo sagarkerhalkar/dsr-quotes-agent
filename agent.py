@@ -128,20 +128,35 @@ class NoAI(Exception): pass
 def has_ai():
     return bool(E("ANTHROPIC_API_KEY") or E("GEMINI_API_KEY"))
 
+def _claude(prompt, max_tokens):
+    r = requests.post("https://api.anthropic.com/v1/messages", headers={
+        "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
+        "content-type": "application/json"}, json={
+        "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}]}, timeout=90).json()
+    if "content" not in r:
+        raise RuntimeError("Claude: " + str(r.get("error", {}).get("message", r))[:200])
+    return r["content"][0]["text"].strip()
+
+def _gemini(prompt):
+    model = E("GEMINI_MODEL", "gemini-flash-latest")
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                      headers={"x-goog-api-key": E("GEMINI_API_KEY")},
+                      json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=90).json()
+    if "candidates" not in r:
+        raise RuntimeError("Gemini: " + str(r.get("error", {}).get("message", r))[:200])
+    return r["candidates"][0]["content"]["parts"][0]["text"].strip()
+
 def ai(prompt, max_tokens=800):
+    """Claude if a key is set; if that fails (e.g. no credit) or isn't set, free Gemini."""
+    errors = []
     if E("ANTHROPIC_API_KEY"):
-        r = requests.post("https://api.anthropic.com/v1/messages", headers={
-            "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
-            "content-type": "application/json"}, json={
-            "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": max_tokens,
-            "messages": [{"role": "user", "content": prompt}]}).json()
-        return r["content"][0]["text"].strip()
-    if E("GEMINI_API_KEY"):  # free key from aistudio.google.com
-        model = E("GEMINI_MODEL", "gemini-flash-latest")
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                          headers={"x-goog-api-key": E("GEMINI_API_KEY")},
-                          json={"contents": [{"parts": [{"text": prompt}]}]}).json()
-        return r["candidates"][0]["content"]["parts"][0]["text"].strip()
+        try: return _claude(prompt, max_tokens)
+        except Exception as e: errors.append(str(e)); print("AI fallback:", e, flush=True)
+    if E("GEMINI_API_KEY"):
+        try: return _gemini(prompt)
+        except Exception as e: errors.append(str(e))
+    if errors: raise RuntimeError(" | ".join(errors))
     raise NoAI()
 
 claude = ai  # old name

@@ -13,7 +13,7 @@ You can also send your own line:  /quote Your text here   (Telegram)
 
 Run:  python agent.py
 """
-import os, json, time, uuid, threading, datetime as dt
+import os, sys, json, time, uuid, threading, datetime as dt
 from pathlib import Path
 
 import requests
@@ -197,7 +197,7 @@ def _daily_run():
     seen = load(SEEN_FILE, [])
     made = 0
     notify(f"🌅 Good morning! Making {target} samples for today. "
-            f"Tap ✅ on the best {E('DAILY_POST_LIMIT', '2')}, 🔄 to get a new version, ❌ to drop.")
+            f"Tap ✅ on the best {post_limit()}, 🔄 to get a new version, ❌ to drop.")
     if not has_ai() or not E("YOUTUBE_API_KEY"):
         for q in from_bank(target): add_to_queue(q, "Quote bank")
         return
@@ -228,6 +228,12 @@ def send_preview(qid, text, path, source):
             with lock:
                 held = load(HELD_FILE, []); held.append([qid, cap, str(path)]); save(HELD_FILE, held)
             wa_ping_template()
+
+# ---- Daily post limit (change from Telegram with /limit 5) -----------------
+SETTINGS_FILE = HERE / "settings.json"
+
+def post_limit():
+    return int(load(SETTINGS_FILE, {}).get("daily_post_limit") or E("DAILY_POST_LIMIT", "2"))
 
 # ---- WhatsApp 24-hour rule ------------------------------------------------
 # A business number can send normal messages only within 24h of YOUR last message.
@@ -331,7 +337,7 @@ def handle_decision(data, who):
         if action == "ok":
             today = dt.datetime.now(IST).date().isoformat()
             done = sum(1 for x in q.values() if x.get("posted_on") == today)
-            limit = int(E("DAILY_POST_LIMIT", "2"))
+            limit = post_limit()
             if done >= limit:  # keep it pending so it can be approved tomorrow
                 return notify(f"⏸️ Already posted {done} today (limit {limit}). "
                               f"{qid} stays saved; tap ✅ on it again tomorrow.")
@@ -383,6 +389,17 @@ def telegram_loop():
                 if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
                 elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
                 elif t.startswith("/run"): threading.Thread(target=daily_run).start()
+                elif t.startswith("/limit"):
+                    parts = t.split()
+                    if len(parts) == 2 and parts[1].isdigit() and 1 <= int(parts[1]) <= 25:
+                        st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(parts[1]); save(SETTINGS_FILE, st)
+                        tg_text(f"👍 Now up to {parts[1]} posts per day.")
+                    else:
+                        tg_text(f"Current limit: {post_limit()} posts per day. Change it like: /limit 5")
+                elif t.startswith("/status"):
+                    q = load(QUEUE_FILE, {}); today = dt.datetime.now(IST).date().isoformat()
+                    tg_text(f"📊 Posted today: {sum(1 for x in q.values() if x.get('posted_on') == today)} of {post_limit()}\n"
+                            f"Waiting for you: {sum(1 for x in q.values() if x.get('status') == 'pending')}")
                 elif t.startswith("/change ") and has_ai(): add_to_queue(ai(CHANGE_PROMPT.format(old=t[8:].strip())).strip().strip('"'), "Changed by you")
                 elif t and not t.startswith("/"):  # any normal message = an idea
                     threading.Thread(target=from_hinglish, args=(t.strip(), "Telegram")).start()
@@ -391,6 +408,7 @@ def telegram_loop():
                             "↩️ Reply to any preview with your words – I make a corrected new card\n"
                             "/quote <idea> – same as typing an idea\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
+                            "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except Exception as e:
             print("telegram error", e); time.sleep(5)
@@ -443,7 +461,7 @@ def status_page():
     rows = {
         "Agent": "🟢 RUNNING",
         "Running since": STARTED.strftime("%d %b %Y, %I:%M %p"),
-        "Daily samples at": E("DAILY_TIME_IST", "08:30") + f" IST  ({E('QUOTES_PER_DAY', '10')} samples, max {E('DAILY_POST_LIMIT', '2')} posts/day)",
+        "Daily samples at": E("DAILY_TIME_IST", "08:30") + f" IST  ({E('QUOTES_PER_DAY', '10')} samples, max {post_limit()} posts/day)",
         "Posted today": sum(1 for x in q.values() if x.get("posted_on") == today),
         "Waiting for you": count("pending"),
         "Posted (all time)": count("posted"),
@@ -472,7 +490,81 @@ def scheduler():
             last = now.date(); threading.Thread(target=daily_run).start()
         time.sleep(30)
 
+# ---------------------------------------------------------------- command-line tests
+def _hide(msg):
+    msg = str(msg)
+    for k in ("TELEGRAM_BOT_TOKEN", "IG_ACCESS_TOKEN", "GEMINI_API_KEY", "ANTHROPIC_API_KEY",
+              "YOUTUBE_API_KEY", "IMGBB_API_KEY", "WHATSAPP_TOKEN"):
+        if E(k): msg = msg.replace(E(k), "***")
+    return msg[:300]
+
+def cli_check():
+    results = []
+    def test(name, fn):
+        try:
+            results.append(("PASS", name, fn()))
+        except Exception as e:
+            results.append(("FAIL", name, _hide(e)))
+        print(f"[{results[-1][0]}] {name}: {results[-1][2]}", flush=True)
+
+    def t_telegram():
+        me = requests.get(f"{TG}/getMe", timeout=20).json()
+        if not me.get("ok"): raise RuntimeError(me.get("description", me))
+        r = requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"),
+                          "text": "✅ Test message from the computer. Telegram works!"}, timeout=20).json()
+        if not r.get("ok"): raise RuntimeError("bot OK but can't message you: " + r.get("description", "") +
+                                               " (send /start to your bot, and check TELEGRAM_CHAT_ID)")
+        return f"bot @{me['result']['username']} sent you a test message"
+    def t_instagram():
+        host = E("IG_API_HOST", "graph.facebook.com")
+        r = requests.get(f"https://{host}/v21.0/{E('IG_USER_ID')}", params={
+            "fields": "username", "access_token": E("IG_ACCESS_TOKEN")}, timeout=20).json()
+        if "username" not in r: raise RuntimeError(r.get("error", {}).get("message", r))
+        return f"connected to @{r['username']} (nothing was posted)"
+    def t_ai():
+        if not has_ai(): raise RuntimeError("no GEMINI_API_KEY / ANTHROPIC_API_KEY (free mode uses the quote bank)")
+        return "AI replied: " + ai("Reply with exactly: AI works")[:40]
+    def t_youtube():
+        if not E("YOUTUBE_API_KEY"): raise RuntimeError("no YOUTUBE_API_KEY")
+        h = CHANNELS["use_for_dsr_quotes"][0]
+        if not uploads_playlist(h): raise RuntimeError(f"could not read channel {h} (check the key / API enabled)")
+        return f"read channel {h}"
+    def t_image():
+        p = OUT / "_test.jpg"; render("Test image - not posted", p)
+        return "uploaded test image: " + public_url(p)
+    def t_status():
+        r = requests.get(f"http://127.0.0.1:{E('PORT', '2115')}/", timeout=5)
+        if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code} - see agent.log")
+        return f"http://localhost:{E('PORT', '2115')} is up (background agent running)"
+
+    print("\nDSR Quotes Agent - connection test\n" + "-" * 40)
+    for name, fn in [("Telegram", t_telegram), ("Instagram", t_instagram), ("AI", t_ai),
+                     ("YouTube", t_youtube), ("Image upload", t_image), ("Background agent", t_status)]:
+        test(name, fn)
+    bad = [r for r in results if r[0] == "FAIL"]
+    print("-" * 40 + ("\nALL GOOD!" if not bad else f"\n{len(bad)} problem(s) above - send them to Claude (keys are hidden)."))
+
+def cli_status():
+    q = load(QUEUE_FILE, {})
+    for st in ("pending", "posted", "rejected", "changed"):
+        print(f"{st:>9}: {sum(1 for x in q.values() if x.get('status') == st)}")
+    print("\nLast 5:")
+    for k, v in list(q.items())[-5:]:
+        print(f"  [{v['status']}] {v['text'][:70]}")
+
 if __name__ == "__main__":
+    try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
+    a = sys.argv[1:]
+    if a:
+        cmd, text = a[0], " ".join(a[1:]).strip()
+        if cmd == "--check":   cli_check()
+        elif cmd == "--run":    daily_run(); print("Done - check Telegram.")
+        elif cmd == "--idea":   from_hinglish(text, "computer"); print("Done - check Telegram.")
+        elif cmd == "--exact":  add_to_queue(text, "computer"); print("Done - check Telegram.")
+        elif cmd == "--status": cli_status()
+        else: print("Use: --check | --run | --idea \"text\" | --exact \"text\" | --status")
+        sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
     port = int(E("PORT", "2115"))

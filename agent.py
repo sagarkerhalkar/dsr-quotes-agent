@@ -577,25 +577,47 @@ def make_reel_video(img_path):
     subprocess.run(cmd, check=True, capture_output=True, timeout=180, creationflags=flags)
     return out
 
+# Only calm, motivational music. Never dance/party/romantic tracks.
+MUSIC_GOOD_WORDS = ["piano", "inspir", "motivat", "hope", "rise", "dream", "journey", "cinematic", "epic",
+                    "emotional", "uplift", "ambient", "calm", "strings", "orchestra", "believe", "light",
+                    "horizon", "dawn", "sunrise", "focus", "soul", "memories", "reflection", "heart",
+                    "story", "legacy", "pursuit", "triumph", "courage", "peace", "still", "path"]
+MUSIC_BAD_WORDS = ["dance", "party", "club", "dj", "remix", "bass", "drop", "phonk", "trap", "twerk",
+                   "knockout", "funk", "disco", "reggaeton", "edm", "rave", "booty", "sexy", "kiss",
+                   "love you", "baby", "girl", "boy", "drunk", "shots", "night out", "hip hop", "rap",
+                   "banger", "wild", "crazy", "boom", "beat drop", "techno", "house", "salsa", "bhangra"]
+
+def music_score(a):
+    t = f"{a.get('title', '')} {a.get('display_artist', '')}".lower()
+    if any(w in t for w in MUSIC_BAD_WORDS): return -100
+    return 3 * sum(w in t for w in MUSIC_GOOD_WORDS) + 2 * a.get("_hits", 1)
+
 def music_candidates():
     tok, ig, found = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), {}
-    queries = [x.strip() for x in E("MUSIC_SEARCH", "motivational,inspiring piano,cinematic,emotional,uplifting").split(",")]
-    for qy in queries + [""]:                      # "" = Instagram's trending music
-        params = {"audio_type": "music", "user_id": ig, "access_token": tok}
-        if qy: params["search_query"] = qy
-        r = requests.get(f"https://graph.facebook.com/{GV()}/ig_audio", params=params).json()
+    old = "motivational,inspiring piano,cinematic,emotional,uplifting"
+    if E("MUSIC_SEARCH", "") == old: os.environ.pop("MUSIC_SEARCH")   # old setting picked dance songs
+    queries = [x.strip() for x in E("MUSIC_SEARCH",
+               "motivational piano,inspirational,emotional piano,cinematic piano,hopeful,uplifting piano,"
+               "epic cinematic,ambient piano,motivational,inspiring strings").split(",") if x.strip()]
+    for qy in queries:                                 # no "trending" list: that is mostly dance music
+        r = requests.get(f"https://graph.facebook.com/{GV()}/ig_audio", params={
+            "audio_type": "music", "user_id": ig, "access_token": tok, "search_query": qy}).json()
         if "error" in r: raise RuntimeError(r["error"].get("message", r))
         for a in r.get("audio", r.get("data", [])):
-            if a.get("audio_id"): found.setdefault(str(a["audio_id"]), {**a, "_query": qy or "trending"})
-        if len(found) >= 30: break
-    return list(found.values())
+            if not a.get("audio_id"): continue
+            k = str(a["audio_id"])
+            if k in found: found[k]["_hits"] += 1          # found by several calm searches = better fit
+            else: found[k] = {**a, "_query": qy, "_hits": 1}
+    good = [a for a in found.values() if music_score(a) > 0]
+    return sorted(good, key=music_score, reverse=True)
 
 MUSIC_PICK_PROMPT = """Pick the best background music for this Instagram quote post for students.
 Quote: "{quote}"
-Choose the track whose mood fits best (calm, inspiring, emotional or cinematic; avoid party, romantic
-or comedy songs). Tracks:
+This is a serious, motivational page for students. The music must feel calm, inspiring, emotional or
+cinematic - like a soft piano or strings background. NEVER choose dance, party, club, romantic, rap,
+comedy or high-energy beat songs. Tracks:
 {menu}
-Reply with ONLY the number of the best track."""
+Reply with ONLY the number of the best track. If none of them is calm and motivational, reply 0."""
 
 _music_cache = {"t": 0, "list": []}
 
@@ -606,12 +628,14 @@ def pick_music(quote, avoid=None):
     used = load(MUSIC_USED, [])
     fresh = [c for c in cands if str(c["audio_id"]) not in used[-40:]] or cands
     if not fresh: return None
-    choice = fresh[0]
+    choice = fresh[0]   # already sorted: best calm/motivational match first
     if has_ai() and len(fresh) > 1:
         menu = "\n".join(f"{i}. {c.get('title','?')} - {c.get('display_artist','')} (found via: {c['_query']})"
                          for i, c in enumerate(fresh[:20], 1))
         try:
             num = int("".join(ch for ch in ai(MUSIC_PICK_PROMPT.format(quote=quote, menu=menu))[:4] if ch.isdigit()))
+            if num == 0:   # AI says none fits: only keep a track whose name is clearly calm/motivational
+                if music_score(choice) < 5: return None
             choice = fresh[:20][num - 1]
         except Exception as e:
             print("music pick by AI failed, using first:", str(e)[:100], flush=True)

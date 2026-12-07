@@ -139,13 +139,26 @@ def _claude(prompt, max_tokens):
     return r["content"][0]["text"].strip()
 
 def _gemini(prompt):
-    model = E("GEMINI_MODEL", "gemini-flash-latest")
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                      headers={"x-goog-api-key": E("GEMINI_API_KEY")},
-                      json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=90).json()
-    if "candidates" not in r:
-        raise RuntimeError("Gemini: " + str(r.get("error", {}).get("message", r))[:200])
-    return r["candidates"][0]["content"]["parts"][0]["text"].strip()
+    """Tries the main model, then lighter ones; waits and retries when Google is busy."""
+    models = [E("GEMINI_MODEL", "gemini-flash-latest")] + \
+             [m.strip() for m in E("GEMINI_FALLBACK_MODELS", "gemini-flash-lite-latest").split(",") if m.strip()]
+    last = ""
+    for attempt, wait in enumerate([0, 5, 20]):
+        time.sleep(wait)
+        for model in models:
+            try:
+                r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                  headers={"x-goog-api-key": E("GEMINI_API_KEY")},
+                                  json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=90).json()
+            except Exception as e:
+                last = str(e); continue
+            if "candidates" in r:
+                return r["candidates"][0]["content"]["parts"][0]["text"].strip()
+            err = r.get("error", {})
+            last = f"{model}: {err.get('message', r)}"[:200]
+            if err.get("code") not in (429, 500, 503, None):  # real problem (bad key etc.) - don't retry
+                raise RuntimeError("Gemini: " + last)
+    raise RuntimeError("Gemini busy, tried again 3 times: " + last)
 
 def ai(prompt, max_tokens=800):
     """Claude if a key is set; if that fails (e.g. no credit) or isn't set, free Gemini."""
@@ -181,7 +194,15 @@ def is_hindi(t):
     return any("\u0900" <= c <= "\u097f" for c in t)
 
 def from_hinglish(text, via):
-    """Your Hinglish idea -> an English card AND a Hindi card, both sent for approval."""
+    """Your Hinglish idea -> an English card AND a Hindi card. If the AI is busy, tells you."""
+    try:
+        _from_hinglish(text, via)
+    except Exception as e:
+        print("idea failed:", e, flush=True)
+        notify(f"⏳ The AI is busy right now, so I couldn't fix this idea:\n\"{text}\"\n\n"
+               f"Please send it again in a few minutes (or use /exact to post your words as they are).")
+
+def _from_hinglish(text, via):
     if not has_ai():  # free mode without a key: use your words exactly
         notify("ℹ️ No AI key set, so I used your words exactly. Add a free GEMINI_API_KEY for English + Hindi versions.")
         return add_to_queue(text, f"Your text ({via})")
@@ -362,7 +383,13 @@ def handle_decision(data, who):
         return notify(f"❌ Rejected {qid} ({who}). Not posted.")
     if action == "re":
         if has_ai():
-            new = ai(CHANGE_PROMPT.format(old=item["text"])).strip().strip('"')
+            try:
+                new = ai(CHANGE_PROMPT.format(old=item["text"])).strip().strip('"')
+            except Exception as e:
+                print("change failed:", e, flush=True)
+                got = from_bank(1, "hindi" if is_hindi(item["text"]) else "english")
+                if not got: return notify("⏳ AI is busy. Tap 🔄 again in a few minutes.")
+                new = got[0]
         else:
             got = from_bank(1, "hindi" if is_hindi(item["text"]) else "english")
             if not got: return notify("📚 No more quotes in the bank for a new version.")

@@ -255,10 +255,12 @@ def _claude(prompt, max_tokens):
 
 def _gemini(prompt):
     """Free Gemini. If busy ("high demand"), retry, then try a lighter model."""
-    models = [E("GEMINI_MODEL", "gemini-flash-latest"), E("GEMINI_FALLBACK_MODEL", "gemini-flash-lite-latest")]
+    models = [E("GEMINI_MODEL", "gemini-flash-latest")] + [m.strip() for m in E(
+        "GEMINI_FALLBACK_MODELS", "gemini-2.5-flash,gemini-pro-latest,gemini-flash-lite-latest,gemini-2.5-flash-lite").split(",") if m.strip()]
+    models = list(dict.fromkeys(models))  # no duplicates
     last = None
     for model in models:
-        for wait in (0, 4):
+        for wait in (0, 3):
             time.sleep(wait)
             try:
                 r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",

@@ -17,6 +17,13 @@ import os, sys, json, time, uuid, threading, datetime as dt
 from pathlib import Path
 
 import requests
+
+# Never wait forever for any website: every request gives up after 30 s unless told otherwise
+_orig_request = requests.Session.request
+def _request_with_timeout(self, method, url, **kw):
+    kw.setdefault("timeout", 30)
+    return _orig_request(self, method, url, **kw)
+requests.Session.request = _request_with_timeout
 from dotenv import load_dotenv
 from flask import Flask, request
 
@@ -60,7 +67,7 @@ CHANNELS = json.loads((HERE / "channels.json").read_text(encoding="utf-8"))
 def uploads_playlist(handle):
     """Each channel's 'uploads' playlist. Costs 1 quota unit (search costs 100)."""
     r = requests.get("https://www.googleapis.com/youtube/v3/channels", params={
-        "part": "contentDetails", "forHandle": handle, "key": E("YOUTUBE_API_KEY")}).json()
+        "part": "contentDetails", "forHandle": handle, "key": E("YOUTUBE_API_KEY")}, timeout=20).json()
     if not r.get("items"): return None
     return r["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
 
@@ -68,12 +75,23 @@ def latest_videos(n=2):
     """Newest videos from the channels in channels.json -> "use_for_dsr_quotes".
     Only Digraj sir's channels are used, because every card says 'Digraj Singh Rajput'."""
     vids = []
-    for h in CHANNELS["use_for_dsr_quotes"]:
-        pl = uploads_playlist(h)
+    start = time.time()
+    for i, h in enumerate(CHANNELS["use_for_dsr_quotes"], 1):
+        if time.time() - start > 120:
+            print("YouTube check taking too long, using what we have", flush=True); break
+        try: progress(f"checking YouTube channel {i}/{len(CHANNELS['use_for_dsr_quotes'])}: {h}")
+        except NameError: pass
+        try:
+            pl = uploads_playlist(h)
+        except Exception as e:
+            print("YouTube error for", h, str(e)[:120], flush=True); continue
         if not pl:
             print("Channel not found:", h); continue
-        r = requests.get("https://www.googleapis.com/youtube/v3/playlistItems", params={
-            "part": "snippet", "playlistId": pl, "maxResults": n, "key": E("YOUTUBE_API_KEY")}).json()
+        try:
+            r = requests.get("https://www.googleapis.com/youtube/v3/playlistItems", params={
+                "part": "snippet", "playlistId": pl, "maxResults": n, "key": E("YOUTUBE_API_KEY")}, timeout=20).json()
+        except Exception as e:
+            print("YouTube error for", h, str(e)[:120], flush=True); continue
         for it in r.get("items", []):
             vids.append({"id": it["snippet"]["resourceId"]["videoId"],
                          "title": it["snippet"]["title"], "channel": h,
@@ -472,8 +490,10 @@ def telegram_loop():
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
                             "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
+        except requests.exceptions.ReadTimeout:
+            pass  # normal: no new Telegram messages in the last minute
         except Exception as e:
-            print("telegram error", e); time.sleep(5)
+            print("telegram error", str(e)[:150], flush=True); time.sleep(5)
 
 # ---------------------------------------------------------------- WhatsApp webhook (Flask)
 app = Flask(__name__)

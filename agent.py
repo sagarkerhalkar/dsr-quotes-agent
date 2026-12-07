@@ -139,13 +139,12 @@ def _claude(prompt, max_tokens):
     return r["content"][0]["text"].strip()
 
 def _gemini(prompt):
-    """Tries the main model, then lighter ones; waits and retries when Google is busy."""
-    models = [E("GEMINI_MODEL", "gemini-flash-latest")] + \
-             [m.strip() for m in E("GEMINI_FALLBACK_MODELS", "gemini-flash-lite-latest").split(",") if m.strip()]
-    last = ""
-    for attempt, wait in enumerate([0, 5, 20]):
-        time.sleep(wait)
-        for model in models:
+    """Free Gemini. If busy ("high demand"), retry, then try a lighter model."""
+    models = [E("GEMINI_MODEL", "gemini-flash-latest"), E("GEMINI_FALLBACK_MODEL", "gemini-flash-lite-latest")]
+    last = None
+    for model in models:
+        for wait in (0, 3, 8):
+            time.sleep(wait)
             try:
                 r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                                   headers={"x-goog-api-key": E("GEMINI_API_KEY")},
@@ -154,11 +153,10 @@ def _gemini(prompt):
                 last = str(e); continue
             if "candidates" in r:
                 return r["candidates"][0]["content"]["parts"][0]["text"].strip()
-            err = r.get("error", {})
-            last = f"{model}: {err.get('message', r)}"[:200]
-            if err.get("code") not in (429, 500, 503, None):  # real problem (bad key etc.) - don't retry
-                raise RuntimeError("Gemini: " + last)
-    raise RuntimeError("Gemini busy, tried again 3 times: " + last)
+            last = str(r.get("error", {}).get("message", r))[:200]
+            if r.get("error", {}).get("code") not in (429, 500, 503) and "demand" not in last:
+                break  # not a "busy" error, no point retrying this model
+    raise RuntimeError("Gemini: " + str(last))
 
 def ai(prompt, max_tokens=800):
     """Claude if a key is set; if that fails (e.g. no credit) or isn't set, free Gemini."""
@@ -494,33 +492,112 @@ def wa_incoming():
 # ---------------------------------------------------------------- status page (http://localhost:2115)
 STARTED = dt.datetime.now(IST)
 
-@app.get("/")
-def status_page():
+from flask import redirect, send_file
+from html import escape
+PORTAL_TOKEN = uuid.uuid4().hex  # stops other websites from clicking buttons for you
+_flash = {"msg": ""}
+
+def _status_rows():
     q = load(QUEUE_FILE, {})
     today = dt.datetime.now(IST).date().isoformat()
     count = lambda st: sum(1 for x in q.values() if x.get("status") == st)
-    ok = lambda k: "✅ set" if E(k) else "❌ missing"
-    rows = {
-        "Agent": "🟢 RUNNING",
-        "Running since": STARTED.strftime("%d %b %Y, %I:%M %p"),
-        "Daily samples at": E("DAILY_TIME_IST", "08:30") + f" IST  ({E('QUOTES_PER_DAY', '10')} samples, max {post_limit()} posts/day)",
-        "Posted today": sum(1 for x in q.values() if x.get("posted_on") == today),
+    ok = lambda k: "✅" if E(k) else "❌"
+    used = set(load(BANK_USED, []))
+    bank = json.loads(BANK_FILE.read_text(encoding="utf-8"))
+    return {
+        "Agent": "🟢 RUNNING since " + STARTED.strftime("%d %b, %I:%M %p"),
+        "Posted today": f"{sum(1 for x in q.values() if x.get('posted_on') == today)} of {post_limit()}",
         "Waiting for you": count("pending"),
-        "Posted (all time)": count("posted"),
-        "Rejected / changed": f"{count('rejected')} / {count('changed')}",
-        "Quote bank left": len([1 for l in ("english", "hindi") for x in json.loads(BANK_FILE.read_text(encoding="utf-8")).get(l, [])
-                                if x not in set(load(BANK_USED, []))]),
-        "Telegram": ok("TELEGRAM_BOT_TOKEN") + " / chat ID " + ok("TELEGRAM_CHAT_ID"),
-        "Instagram": ok("IG_ACCESS_TOKEN") + " / user ID " + ok("IG_USER_ID"),
-        "AI (Gemini / Claude)": ok("GEMINI_API_KEY") + " / " + ok("ANTHROPIC_API_KEY"),
-        "YouTube": ok("YOUTUBE_API_KEY"),
-        "Image host": "imgbb" if E("IMGBB_API_KEY") else "catbox (no key)",
+        "Posted all time": count("posted"),
+        "Daily samples": f"{E('QUOTES_PER_DAY', '10')} at {E('DAILY_TIME_IST', '08:30')} IST",
+        "Quote bank left": sum(1 for l in ("english", "hindi") for x in bank.get(l, []) if x not in used),
+        "Keys": f"Telegram {ok('TELEGRAM_BOT_TOKEN')} · Instagram {ok('IG_ACCESS_TOKEN')} · "
+                f"AI {ok('GEMINI_API_KEY')} · YouTube {ok('YOUTUBE_API_KEY')}",
     }
-    trs = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in rows.items())
-    return (f"<html><head><meta charset='utf-8'><meta http-equiv='refresh' content='30'><title>DSR Agent</title>"
-            f"<style>body{{font-family:sans-serif;background:#111;color:#eee;padding:30px}}td{{padding:8px 16px;border-bottom:1px solid #333}}</style>"
-            f"</head><body><h2>DSR Quotes Agent</h2><table>{trs}</table>"
-            f"<p style='color:#888'>Keys are never shown here. Page refreshes every 30 seconds.</p></body></html>")
+
+@app.get("/")
+def portal():
+    q = load(QUEUE_FILE, {})
+    pending = [(k, v) for k, v in q.items() if v.get("status") == "pending"][::-1]
+    posted = [(k, v) for k, v in q.items() if v.get("status") == "posted"][::-1][:6]
+    T = PORTAL_TOKEN
+    def btn(qid, act, label, color):
+        return (f"<form method=post action=/act style='display:inline'><input type=hidden name=t value={T}>"
+                f"<input type=hidden name=a value={act}:{qid}><button style='background:{color}'>{label}</button></form>")
+    cards = "".join(
+        f"<div class=card><img src='/img/{k}'><p>{escape(v['text'])}</p><small>{escape(v.get('source',''))}</small><br>"
+        f"{btn(k,'ok','✅ Post','#1a7f37')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
+        for k, v in pending) or "<p>No cards waiting. Make some below 👇</p>"
+    done = "".join(f"<li>{escape(v['text'][:90])} <small>({v.get('posted_on','')})</small></li>" for k, v in posted)
+    rows = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in _status_rows().items())
+    msg = _flash.pop("msg", "") ; _flash["msg"] = ""
+    form = lambda action, field: (f"<form method=post action=/{action}><input type=hidden name=t value={T}>{field}")
+    return f"""<html><head><meta charset=utf-8><title>DSR Agent</title><meta http-equiv=refresh content=60>
+<style>body{{font-family:sans-serif;background:#111;color:#eee;padding:24px;max-width:1100px;margin:auto}}
+td{{padding:6px 14px;border-bottom:1px solid #333}} .card{{display:inline-block;vertical-align:top;width:300px;
+background:#1c1c1c;border:1px solid #333;border-radius:12px;padding:10px;margin:8px}} .card img{{width:100%;border-radius:8px}}
+button{{color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer;font-size:14px}}
+input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}
+.msg{{background:#1f3b26;padding:10px;border-radius:8px}} h3{{margin-top:28px}}</style></head><body>
+<h2>DSR Quotes Agent</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
+<table>{rows}</table>
+<h3>Waiting for approval ({len(pending)})</h3>{cards}
+<h3>Make new cards</h3>
+{form("idea", "<input type=text name=text placeholder='Your idea in Hinglish (mistakes OK) → English + Hindi cards'> <button style='background:#0969da'>✍️ Make cards</button></form>")}<br>
+{form("exact", "<input type=text name=text placeholder='Exact words (no AI changes)'> <button style='background:#0969da'>📝 Make card</button></form>")}<br>
+{form("run", "<button style='background:#8250df'>🌅 Make today's samples now</button></form>")}
+<h3>Daily post limit</h3>
+{form("limit", f"<input type=text name=n value='{post_limit()}' style='width:60px'> <button style='background:#555'>Save</button></form>")}
+<h3>Recently posted</h3><ul>{done or "<li>Nothing yet</li>"}</ul>
+<p style=color:#777>Only works on this computer. Page refreshes every minute. Telegram buttons still work too.</p>
+</body></html>"""
+
+def _check():
+    if request.form.get("t") != PORTAL_TOKEN: return False
+    return True
+
+@app.get("/img/<qid>")
+def portal_img(qid):
+    item = load(QUEUE_FILE, {}).get(qid)
+    return send_file(item["image"], mimetype="image/jpeg") if item else ("not found", 404)
+
+@app.post("/act")
+def portal_act():
+    if not _check(): return "expired page, go back and refresh", 403
+    data = request.form.get("a", "")
+    threading.Thread(target=handle_decision, args=(data, "web portal")).start()
+    _flash["msg"] = {"ok": "Posting to Instagram… refresh in ~30 seconds.", "re": "Making a new version… refresh in a few seconds.",
+                     "no": "Rejected."}.get(data.split(":")[0], "Done.")
+    time.sleep(1.5); return redirect("/")
+
+@app.post("/idea")
+def portal_idea():
+    if not _check(): return "expired page, go back and refresh", 403
+    t = request.form.get("text", "").strip()
+    if t: threading.Thread(target=from_hinglish, args=(t, "web portal")).start()
+    _flash["msg"] = "Making cards… refresh in ~10 seconds."; time.sleep(1.5); return redirect("/")
+
+@app.post("/exact")
+def portal_exact():
+    if not _check(): return "expired page, go back and refresh", 403
+    t = request.form.get("text", "").strip()
+    if t: add_to_queue(t, "Your exact text (web portal)")
+    _flash["msg"] = "Card made."; return redirect("/")
+
+@app.post("/run")
+def portal_run():
+    if not _check(): return "expired page, go back and refresh", 403
+    threading.Thread(target=daily_run).start()
+    _flash["msg"] = "Making today's samples… refresh in ~30 seconds."; time.sleep(1.5); return redirect("/")
+
+@app.post("/limit")
+def portal_limit():
+    if not _check(): return "expired page, go back and refresh", 403
+    n = request.form.get("n", "")
+    if n.isdigit() and 1 <= int(n) <= 25:
+        st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(n); save(SETTINGS_FILE, st)
+        _flash["msg"] = f"Now up to {n} posts per day."
+    return redirect("/")
 
 # ---------------------------------------------------------------- daily scheduler
 def scheduler():

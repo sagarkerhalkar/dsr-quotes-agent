@@ -6,3 +6,5 @@ __pycache__/
 wa_held.json
 wa_last_in.json
 bank_used.json
+agent.log
+run_agent.bat

@@ -20,7 +20,8 @@ Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-s
 6. **Instagram:** switch @digrajsir.says to a Professional (Creator/Business) account and link it to a Facebook Page. In developers.facebook.com create an app, add *Instagram Graph API*, generate a long-lived token with `instagram_basic, instagram_content_publish, pages_show_list`. Get `IG_USER_ID` from `/me/accounts?fields=instagram_business_account`.
 7. **Image hosting:** free key from api.imgbb.com (Instagram requires a public image link).
 8. **WhatsApp (optional, leave empty to skip):** use a separate number for the bot (new SIM is easiest), or connect your existing WhatsApp Business app number via *coexistence*. Create a **Utility** message template named `daily_samples_ready` with text like "Today's DSR post samples are ready. Reply YES to see them." and wait for Meta to approve it. in the same Meta app add *WhatsApp* → copy the phone number ID and token. Set webhook URL to `https://<your-server>/whatsapp` with your `WHATSAPP_VERIFY_TOKEN`, subscribe to `messages`.
-9. **Run:** `python agent.py`. Keep it on a server that's always on (Railway, Render, a small VPS, or an office PC).
+9. **Run on Windows (auto-starts after every restart):** download this folder, open PowerShell **as Administrator** in it and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. To remove: `uninstall.ps1`. Log: `agent.log`.
+   **Run elsewhere:** `python agent.py`. Keep it on a server that's always on (Railway, Render, a small VPS, or an office PC).
 
 ## Files
 - `agent.py` – fetching, quote writing, approvals, Instagram posting

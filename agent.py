@@ -22,7 +22,7 @@ from flask import Flask, request
 
 from render import render
 
-load_dotenv()
+load_dotenv(Path(__file__).parent / ".env")  # works even when started by Windows at boot
 E = os.environ.get
 HERE = Path(__file__).parent
 OUT = HERE / "out"; OUT.mkdir(exist_ok=True)
@@ -433,5 +433,8 @@ def scheduler():
 if __name__ == "__main__":
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
-    print("DSR agent running. Telegram polling + WhatsApp webhook on :%s/whatsapp" % E("PORT", "8000"))
-    app.run(host="0.0.0.0", port=int(E("PORT", "8000")))
+    print(dt.datetime.now(IST).strftime("%d %b %H:%M"), "DSR agent running.", flush=True)
+    if E("WHATSAPP_TOKEN"):  # web server only needed for WhatsApp
+        app.run(host="0.0.0.0", port=int(E("PORT", "8000")))
+    else:
+        while True: time.sleep(3600)

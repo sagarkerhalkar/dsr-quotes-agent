@@ -13,7 +13,7 @@ You can also send your own line:  /quote Your text here   (Telegram)
 
 Run:  python agent.py
 """
-import os, sys, json, time, uuid, threading, datetime as dt
+import os, re, sys, json, time, uuid, threading, datetime as dt
 from pathlib import Path
 
 import requests
@@ -50,6 +50,10 @@ def save(p, v):
 lock = threading.Lock()
 
 def add_to_queue(text, source):
+    text = clean_line(text)
+    if not looks_clean(text):
+        print("refused to make a card from broken text:", str(text)[:80], flush=True)
+        return None
     qid = uuid.uuid4().hex[:8]
     path = OUT / f"{qid}.jpg"
     render(text, path)
@@ -173,6 +177,52 @@ Return ONLY a JSON list of the approved, corrected lines (it may be shorter than
 Lines:
 {lines}"""
 
+# ---- Turn whatever the AI sends back into clean quote lines ------------------
+def clean_line(x):
+    """AI sometimes wraps a line like {'rank': 1, 'line': '...'} or '1. "..."'. Keep only the words."""
+    if isinstance(x, str) and x.strip()[:1] in "{[" and x.strip()[-1:] in "}]":
+        try:
+            import ast
+            x = ast.literal_eval(x.strip())
+        except Exception:
+            try: x = json.loads(x.strip())
+            except Exception: pass
+    if isinstance(x, dict):
+        for k in ("line", "text", "quote", "english", "corrected", "content"):
+            if isinstance(x.get(k), str): x = x[k]; break
+        else:
+            strs = [v for v in x.values() if isinstance(v, str)]
+            x = max(strs, key=len) if strs else ""
+    elif isinstance(x, (list, tuple)):
+        strs = [v for v in x if isinstance(v, str)]
+        x = max(strs, key=len) if strs else ""
+    t = " ".join(str(x).split())
+    t = re.sub(r"^\s*(\d+[\.\):-]|[-*•])\s+", "", t)          # "1. " or "- " at the start
+    t = t.strip().strip('"').strip("“”").strip("'").strip()
+    return t
+
+def looks_clean(t):
+    """Final safety check before any card is made."""
+    if not t or len(t) < 8 or len(t.split()) > 40: return False
+    if re.search(r"[{}\[\]<>_=\\|#@*`]", t): return False      # code-like symbols never belong on a card
+    if re.search(r"\b(rank|line|quote|json|null|true|false)\s*['\"]?\s*:", t, re.I): return False
+    return True
+
+def parse_lines(raw):
+    """Read a list of lines from the AI's reply, cleaned and checked."""
+    raw = raw[raw.find("["): raw.rfind("]") + 1]
+    try:
+        items = json.loads(raw)
+    except Exception:
+        import ast
+        items = ast.literal_eval(raw)                          # Python-style lists with single quotes
+    out = []
+    for x in items:
+        t = clean_line(x)
+        if looks_clean(t): out.append(t)
+        else: print("dropped a badly formatted line:", str(x)[:80], flush=True)
+    return out
+
 def polish(lines, keep_all=False, best=None):
     """Second AI pass: fixes grammar/Hindi/facts and drops weak lines. If the AI is down, keep the lines.
     keep_all=True: only correct mistakes, never drop (for the user's own ideas)."""
@@ -188,8 +238,7 @@ def polish(lines, keep_all=False, best=None):
             f"Return ONLY a JSON list of the {best} BEST lines, best first (fewer if not enough are excellent).")
     try:
         raw = ai(prompt, max_tokens=2500)
-        raw = raw[raw.find("["): raw.rfind("]") + 1]
-        out = [str(x).strip().strip('"') for x in json.loads(raw) if str(x).strip()]
+        out = parse_lines(raw)
         if ENGLISH_ONLY: out = [x for x in out if not is_hindi(x)]
         if keep_all and len(out) != len(lines): return lines
         print(f"editor: kept {len(out)} of {len(lines)}", flush=True)
@@ -231,15 +280,13 @@ def write_original(n):
     avoid = "\n".join("- " + t for t in recent_texts()) or "(none yet)"
     hindi = "none (English only)" if ENGLISH_ONLY else E("HINDI_SHARE", "1 in 5")
     raw = ai(ORIGINAL_PROMPT.format(voice=VOICE, n=min(30, n * 3), hindi=hindi, avoid=avoid), max_tokens=3000)
-    raw = raw[raw.find("["): raw.rfind("]") + 1]
     seen = set(recent_texts(500))
-    lines = [str(x).strip() for x in json.loads(raw) if str(x).strip() and str(x).strip() not in seen]
+    lines = [t for t in parse_lines(raw) if t not in seen]
     return polish(lines, best=n)[:n]
 
 def write_quotes(title, text, n=3):
     raw = ai(PROMPT.format(voice=VOICE, n=n * 3, title=title, text=text or "(no transcript - use the title)"), max_tokens=2000)
-    raw = raw[raw.find("["): raw.rfind("]") + 1]
-    return polish([str(x).strip() for x in json.loads(raw) if str(x).strip()], best=n)[:n]
+    return polish(parse_lines(raw), best=n)[:n]
 
 HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
 "{text}"
@@ -339,6 +386,7 @@ def _from_hinglish(text, via):
         return add_to_queue(text, f"Your text ({via})")
     raw = ai(HINGLISH_PROMPT.format(text=text, voice=VOICE))
     out = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+    out = {k: clean_line(v) for k, v in out.items()}
     out["english"], out["hindi"] = (polish([out["english"], out["hindi"]], keep_all=True) + [out["english"], out["hindi"]])[:2]
     lang = "english" if ENGLISH_ONLY else E("HINGLISH_OUTPUT", "both")  # both | english | hindi
     if lang in ("both", "english"): add_to_queue(out["english"], f"Your idea ({via}) - English")
@@ -351,7 +399,7 @@ Write ONE new, clearly better and different line on a similar idea, at the stand
 in the same language as the original (English, or Hindi in Devanagari). Return ONLY the line."""
 
 def change_line(old):
-    new = ai(CHANGE_PROMPT.format(voice=VOICE, old=old)).strip().strip('"')
+    new = clean_line(ai(CHANGE_PROMPT.format(voice=VOICE, old=old)).strip().splitlines()[0])
     return (polish([new], keep_all=True) or [new])[0]
 
 PROGRESS = {"busy": False, "step": "", "since": None}
@@ -1046,6 +1094,12 @@ if __name__ == "__main__":
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
+    with lock:   # remove any broken cards made by older versions
+        q = load(QUEUE_FILE, {}); bad = 0
+        for k, v in q.items():
+            if v.get("status") == "pending" and not looks_clean(v.get("text", "")):
+                v["status"] = "rejected"; bad += 1
+        if bad: save(QUEUE_FILE, q); print(f"removed {bad} broken card(s)", flush=True)
     threading.Thread(target=lambda: (time.sleep(5), tg_text("🟢 DSR agent started on the computer. Send /help for the menu.")),
                      daemon=True).start()
     port = int(E("PORT", "2115"))

@@ -35,10 +35,10 @@ IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 
 # ---------------------------------------------------------------- storage
 def load(p, d):
-    return json.loads(p.read_text()) if p.exists() else d
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else d
 
 def save(p, v):
-    p.write_text(json.dumps(v, indent=2, ensure_ascii=False))
+    p.write_text(json.dumps(v, indent=2, ensure_ascii=False), encoding="utf-8")
 
 lock = threading.Lock()
 
@@ -54,7 +54,7 @@ def add_to_queue(text, source):
     return qid
 
 # ---------------------------------------------------------------- 1. YouTube content
-CHANNELS = json.loads((HERE / "channels.json").read_text())
+CHANNELS = json.loads((HERE / "channels.json").read_text(encoding="utf-8"))
 
 def uploads_playlist(handle):
     """Each channel's 'uploads' playlist. Costs 1 quota unit (search costs 100)."""
@@ -150,7 +150,7 @@ claude = ai  # old name
 BANK_FILE, BANK_USED = HERE / "quotes_bank.json", HERE / "bank_used.json"
 
 def from_bank(n, lang=None):
-    bank = json.loads(BANK_FILE.read_text())
+    bank = json.loads(BANK_FILE.read_text(encoding="utf-8"))
     used = set(load(BANK_USED, []))
     langs = [lang] if lang else ["english", "hindi"]
     pool = [q for l in langs for q in bank.get(l, []) if q not in used]
@@ -448,7 +448,7 @@ def status_page():
         "Waiting for you": count("pending"),
         "Posted (all time)": count("posted"),
         "Rejected / changed": f"{count('rejected')} / {count('changed')}",
-        "Quote bank left": len([1 for l in ("english", "hindi") for x in json.loads(BANK_FILE.read_text()).get(l, [])
+        "Quote bank left": len([1 for l in ("english", "hindi") for x in json.loads(BANK_FILE.read_text(encoding="utf-8")).get(l, [])
                                 if x not in set(load(BANK_USED, []))]),
         "Telegram": ok("TELEGRAM_BOT_TOKEN") + " / chat ID " + ok("TELEGRAM_CHAT_ID"),
         "Instagram": ok("IG_ACCESS_TOKEN") + " / user ID " + ok("IG_USER_ID"),

@@ -55,6 +55,8 @@ Say "4/5  Creating the background task..."
 $runner = @"
 @echo off
 cd /d "$Here"
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
 :loop
 echo ---- start %date% %time% ---- >> agent.log
 "$py" -u agent.py >> agent.log 2>&1

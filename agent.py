@@ -112,7 +112,61 @@ def transcript(video_id, limit=20):
     return out["text"]
 
 # ---------------------------------------------------------------- 2. Claude writes the quotes
-PROMPT = """You write one-liners for the Instagram page @digrajsir.says (Digraj Singh Rajput, Next Toppers).
+VOICE = """You write for the Instagram page @digrajsir.says. Every line is said by Digraj Singh Rajput,
+CEO & Co-founder of Next Toppers and SPD Eduventures.
+AUDIENCE: ambitious, well-read young people in India and abroad - including international students and
+Master's/PhD scholars in the social sciences. They notice clichés, weak logic and wrong facts instantly.
+STANDARD (this is the whole job):
+- One sharp, original insight per line, in plain words. Think: a line a sociology professor and a
+  17-year-old would both screenshot. Crisp like Raj Shamani's best lines, but more intellectual.
+- Use real social-science ideas only where they genuinely fit: opportunity cost, compounding, institutions,
+  incentives, path dependence, social mobility, the social contract, rights and duties, division of labour,
+  scarcity, history's lessons, the Indian Constitution. Never force a metaphor (bad: "Federalism shares
+  power, so share your time").
+- No clichés ("hard work pays off", "never give up", "believe in yourself"), no generic quote-page filler.
+- No famous quotes or close paraphrases of famous people. Everything must be original.
+- Facts must be 100% correct (dates, numbers, names). If unsure, don't use a fact.
+- No living politicians, no religion/caste/party politics, nothing that mocks any group.
+- English: flawless grammar and punctuation, max 25 words.
+- Hindi: correct, natural, standard Hindi in Devanagari with correct spelling and matras (e.g. ज़्यादा, वक़्त,
+  महँगा), never word-by-word translation, max 25 words.
+Style anchors from the page (tone and length): "You are not waiting for the right time. You are waiting
+for it to be easy. It won't be." / "Your phone is the most expensive thing you own, because it costs you hours."
+"""
+
+EDITOR_PROMPT = """You are the strict final editor for the Instagram page @digrajsir.says (Digraj Singh Rajput,
+CEO & Co-founder of Next Toppers and SPD Eduventures; audience includes social-science PhD scholars).
+Check each line below:
+1. Fix every grammar, spelling and punctuation mistake (English and Hindi; Hindi must be correct standard
+   Devanagari with right matras and nukta, and sound natural, not translated).
+2. Check every fact. If a fact is wrong or doubtful, fix it or REMOVE the line.
+3. REMOVE lines that are clichés, weak, confusing, forced metaphors, or close copies of famous quotes.
+Keep the meaning and the punch; do not make lines longer.
+Return ONLY a JSON list of the approved, corrected lines (it may be shorter than the input).
+Lines:
+{lines}"""
+
+def polish(lines, keep_all=False):
+    """Second AI pass: fixes grammar/Hindi/facts and drops weak lines. If the AI is down, keep the lines.
+    keep_all=True: only correct mistakes, never drop (for the user's own ideas)."""
+    lines = [l for l in lines if l]
+    if not lines or not has_ai(): return lines
+    prompt = EDITOR_PROMPT.format(lines="\n".join(f"- {l}" for l in lines))
+    if keep_all:
+        prompt = prompt.replace("3. REMOVE lines", "3. Do NOT remove any line; just improve lines").replace(
+            "(it may be shorter than the input)", "(same number of lines, same order)")
+    try:
+        raw = ai(prompt, max_tokens=1500)
+        raw = raw[raw.find("["): raw.rfind("]") + 1]
+        out = [str(x).strip().strip('"') for x in json.loads(raw) if str(x).strip()]
+        if keep_all and len(out) != len(lines): return lines
+        print(f"editor: kept {len(out)} of {len(lines)}", flush=True)
+        return out
+    except Exception as e:
+        print("editor failed, keeping lines:", str(e)[:120], flush=True)
+        return lines
+
+PROMPT = """{voice}
 Style examples (match this voice exactly):
 - You didn't come this far to only come this far.
 - Every "no" moves you closer to the right "yes."
@@ -120,11 +174,8 @@ Style examples (match this voice exactly):
 - Your phone is the most expensive thing you own, because it costs you hours.
 - You are not waiting for the right time. You are waiting for it to be easy. It won't be.
 
-Theme: SOCIAL SCIENCE + MOTIVATION. Use history, polity/Constitution, geography, economics,
-sociology as the metaphor, and turn it into a life lesson students and young people relate to.
-Rules: English only, max 25 words, no hashtags, no emojis, no fake facts (only use facts you
-are certain of), no names of living politicians, no religion/caste/political sides.
-Base the ideas on what Digraj sir actually says in the transcript below (it may be in Hindi).
+TASK: Find the strongest ideas Digraj sir actually expresses in the transcript below (it may be in Hindi)
+and turn them into English one-liners at the standard above. Don't invent views he didn't express.
 
 Return ONLY a JSON list of {n} strings.
 
@@ -132,22 +183,11 @@ Video: {title}
 Transcript:
 {text}"""
 
-ORIGINAL_PROMPT = """You write one-liners for the Instagram page @digrajsir.says (Digraj Singh Rajput, Next Toppers).
-These are real posts from the page. Match this voice, length and punch exactly:
-- You didn't come this far to only come this far.
-- Every "no" moves you closer to the right "yes."
-- Protect your peace like it's your rent.
-- Your phone is the most expensive thing you own, because it costs you hours.
-- You are not waiting for the right time. You are waiting for it to be easy. It won't be.
-- The most successful people live boring lives: same routine, same grind, same result, winning.
-- Imagine not going after everything you have ever dreamt about just because you got scared. Sounds stupid, doesn't it?
-
-Write {n} NEW, ORIGINAL one-liners from your own ideas. Mix two kinds:
- - pure life-lesson / motivation lines like the examples above
- - lines that use social science (history, Constitution/polity, geography, economics, sociology) as a metaphor
-About 1 in 4 should be in natural Hindi (Devanagari script); the rest in English.
-Rules: max 25 words, no hashtags, no emojis, no fake facts (only facts you are certain of), no living
-politicians, no religion/caste/political sides. Do NOT repeat or closely copy any of these recent lines:
+ORIGINAL_PROMPT = """{voice}
+TASK: Write {n} NEW, ORIGINAL one-liners. Vary the angle: some on discipline and ambition, some on how
+society and history work, some on learning and thinking, some for researchers and scholars.
+About {hindi} of them in Hindi (Devanagari); the rest in English.
+Do NOT repeat or closely copy any of these recent lines:
 {avoid}
 
 Return ONLY a JSON list of {n} strings."""
@@ -157,24 +197,28 @@ def recent_texts(k=60):
 
 def write_original(n):
     avoid = "\n".join("- " + t for t in recent_texts()) or "(none yet)"
-    raw = ai(ORIGINAL_PROMPT.format(n=n, avoid=avoid), max_tokens=1500)
+    hindi = E("HINDI_SHARE", "1 in 5")
+    raw = ai(ORIGINAL_PROMPT.format(voice=VOICE, n=n + 3, hindi=hindi, avoid=avoid), max_tokens=1800)
     raw = raw[raw.find("["): raw.rfind("]") + 1]
     seen = set(recent_texts(500))
-    return [str(x).strip() for x in json.loads(raw) if str(x).strip() and str(x).strip() not in seen][:n]
+    lines = [str(x).strip() for x in json.loads(raw) if str(x).strip() and str(x).strip() not in seen]
+    return polish(lines)[:n]
 
 def write_quotes(title, text, n=3):
-    raw = ai(PROMPT.format(n=n, title=title, text=text or "(no transcript - use the title)"))
+    raw = ai(PROMPT.format(voice=VOICE, n=n + 2, title=title, text=text or "(no transcript - use the title)"))
     raw = raw[raw.find("["): raw.rfind("]") + 1]
-    return [str(x).strip() for x in json.loads(raw) if str(x).strip()][:n]
+    return polish([str(x).strip() for x in json.loads(raw) if str(x).strip()])[:n]
 
 HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
 "{text}"
 
 It may have spelling mistakes, grammar mistakes, broken English or mixed Hindi-English. First understand
-what they MEAN, then fix every spelling and grammar mistake, and turn it into a short, punchy one-liner
+what they MEAN, then fix every spelling and grammar mistake, and turn it into a short, punchy one-liner at the page's standard (below)
 (max 25 words) in Digraj sir's voice, keeping the meaning. The English must be grammatically perfect
 and the Hindi must be correct, natural Hindi in Devanagari (not word-by-word translation).
-Return ONLY JSON: {{"english": "...", "hindi": "... (pure Hindi in Devanagari script)"}}"""
+Return ONLY JSON: {{"english": "...", "hindi": "... (pure Hindi in Devanagari script)"}}
+
+{voice}"""
 
 # ---- AI: Claude (paid) -> Gemini (free tier) -> none (quote bank only) ----
 class NoAI(Exception): pass
@@ -258,18 +302,22 @@ def _from_hinglish(text, via):
     if not has_ai():  # free mode without a key: use your words exactly
         notify("ℹ️ No AI key set, so I used your words exactly. Add a free GEMINI_API_KEY for English + Hindi versions.")
         return add_to_queue(text, f"Your text ({via})")
-    raw = ai(HINGLISH_PROMPT.format(text=text))
+    raw = ai(HINGLISH_PROMPT.format(text=text, voice=VOICE))
     out = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+    out["english"], out["hindi"] = (polish([out["english"], out["hindi"]], keep_all=True) + [out["english"], out["hindi"]])[:2]
     lang = E("HINGLISH_OUTPUT", "both")  # both | english | hindi
     if lang in ("both", "english"): add_to_queue(out["english"], f"Your idea ({via}) - English")
     if lang in ("both", "hindi"):   add_to_queue(out["hindi"],   f"Your idea ({via}) - Hindi")
 
-CHANGE_PROMPT = """You write one-liners for @digrajsir.says (Digraj Singh Rajput). Theme: social science + motivation.
-The reviewer did NOT like this post and asked for a new one:
+CHANGE_PROMPT = """{voice}
+The reviewer did NOT like this post and asked for a better one:
 "{old}"
-Write ONE new, clearly different one-liner on a similar idea, same voice, max 25 words,
-in the same language as the original (English, or Hindi in Devanagari). No hashtags, no emojis,
-no fake facts. Return ONLY the line."""
+Write ONE new, clearly better and different line on a similar idea, at the standard above,
+in the same language as the original (English, or Hindi in Devanagari). Return ONLY the line."""
+
+def change_line(old):
+    new = ai(CHANGE_PROMPT.format(voice=VOICE, old=old)).strip().strip('"')
+    return (polish([new], keep_all=True) or [new])[0]
 
 PROGRESS = {"busy": False, "step": "", "since": None}
 
@@ -483,7 +531,7 @@ def handle_decision(data, who):
     if action == "re":
         if has_ai():
             try:
-                new = ai(CHANGE_PROMPT.format(old=item["text"])).strip().strip('"')
+                new = change_line(item["text"])
             except Exception as e:
                 print("change failed:", e, flush=True)
                 got = from_bank(1, "hindi" if is_hindi(item["text"]) else "english")
@@ -547,7 +595,7 @@ def telegram_loop():
                     q = load(QUEUE_FILE, {}); today = dt.datetime.now(IST).date().isoformat()
                     tg_text(f"📊 Posted today: {sum(1 for x in q.values() if x.get('posted_on') == today)} of {post_limit()}\n"
                             f"Waiting for you: {sum(1 for x in q.values() if x.get('status') == 'pending')}")
-                elif t.startswith("/change ") and has_ai(): add_to_queue(ai(CHANGE_PROMPT.format(old=t[8:].strip())).strip().strip('"'), "Changed by you")
+                elif t.startswith("/change ") and has_ai(): add_to_queue(change_line(t[8:].strip()), "Changed by you")
                 elif t and not t.startswith("/"):  # any normal message = an idea
                     threading.Thread(target=from_hinglish, args=(t.strip(), "Telegram")).start()
                 elif t.startswith("/start") or t.startswith("/help"):

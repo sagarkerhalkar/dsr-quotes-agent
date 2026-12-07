@@ -11,3 +11,4 @@ run_agent.bat
 settings.json
 music_used.json
 out/*.mp4
+music_prefs.json

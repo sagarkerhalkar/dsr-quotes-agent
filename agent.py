@@ -237,7 +237,7 @@ def polish(lines, keep_all=False, best=None):
             f"4. Then RANK the approved lines: would a student stop scrolling, save it and remember it next week?\n"
             f"Return ONLY a JSON list of the {best} BEST lines, best first (fewer if not enough are excellent).")
     try:
-        raw = ai(prompt, max_tokens=2500)
+        raw = ai(prompt, max_tokens=2500, strong=True)
         out = parse_lines(raw)
         if ENGLISH_ONLY: out = [x for x in out if not is_hindi(x)]
         if keep_all and len(out) != len(lines): return lines
@@ -315,9 +315,11 @@ def _claude(prompt, max_tokens):
         raise RuntimeError("Claude: " + str(r.get("error", {}).get("message", r))[:200])
     return r["content"][0]["text"].strip()
 
-def _gemini(prompt):
-    """Free Gemini. If busy ("high demand"), retry, then try a lighter model."""
-    models = [E("GEMINI_MODEL", "gemini-flash-latest")] + [m.strip() for m in E(
+def _gemini(prompt, strong=False):
+    """Free Gemini. If busy ("high demand"), retry, then try a lighter model.
+    strong=True (editing/ranking): try Google's stronger free model first."""
+    first = [E("GEMINI_STRONG_MODEL", "gemini-pro-latest")] if strong else []
+    models = first + [E("GEMINI_MODEL", "gemini-flash-latest")] + [m.strip() for m in E(
         "GEMINI_FALLBACK_MODELS", "gemini-2.5-flash,gemini-pro-latest,gemini-flash-lite-latest,gemini-2.5-flash-lite").split(",") if m.strip()]
     models = list(dict.fromkeys(models))  # no duplicates
     last = None
@@ -337,14 +339,14 @@ def _gemini(prompt):
                 break  # not a "busy" error, no point retrying this model
     raise RuntimeError("Gemini: " + str(last))
 
-def ai(prompt, max_tokens=800):
+def ai(prompt, max_tokens=800, strong=False):
     """Claude if a key is set; if that fails (e.g. no credit) or isn't set, free Gemini."""
     errors = []
     if E("ANTHROPIC_API_KEY"):
         try: return _claude(prompt, max_tokens)
         except Exception as e: errors.append(str(e)); print("AI fallback:", e, flush=True)
     if E("GEMINI_API_KEY"):
-        try: return _gemini(prompt)
+        try: return _gemini(prompt, strong=strong)
         except Exception as e: errors.append(str(e))
     if errors: raise RuntimeError(" | ".join(errors))
     raise NoAI()
@@ -431,7 +433,11 @@ def _daily_run():
     if not has_ai():
         for q in from_bank(target): add_to_queue(q, "Quote bank")
         return
-    yt_target = round(target * float(E("YOUTUBE_SHARE", "0.4")))  # 40% from sir's videos, 60% AI's own ideas
+    progress("adding hand-written quotes")
+    for q in from_bank(min(target, int(E("BANK_PER_DAY", "5")))):
+        add_to_queue(q, "Hand-written (proof-read)"); made += 1
+    # of the rest: 40% from sir's videos, 60% AI's own ideas (counted on top of the hand-written ones)
+    yt_target = made + round((target - made) * float(E("YOUTUBE_SHARE", "0.4")))
     videos = []
     if E("YOUTUBE_API_KEY") and yt_target > 0:
         progress("checking sir's YouTube channels")
@@ -668,11 +674,25 @@ comedy or high-energy beat songs. Tracks:
 Reply with ONLY the number of the best track. If none of them is calm and motivational, reply 0."""
 
 _music_cache = {"t": 0, "list": []}
+MUSIC_PREFS = HERE / "music_prefs.json"   # {"fav": {id: {title, artist}}, "block": [ids]}
+
+def music_prefs():
+    p = load(MUSIC_PREFS, {})
+    return p.setdefault("fav", {}), p.setdefault("block", []), p
 
 def pick_music(quote, avoid=None):
     if time.time() - _music_cache["t"] > 1800 or not _music_cache["list"]:
         _music_cache.update(t=time.time(), list=music_candidates())
-    cands = [c for c in _music_cache["list"] if str(c["audio_id"]) != str(avoid)]
+    fav, block, _ = music_prefs()
+    if len(fav) >= 3:   # you approved at least 3 songs: use ONLY your ⭐ songs, least recently used first
+        used = load(MUSIC_USED, [])
+        ids = [i for i in fav if i != str(avoid)] or list(fav)
+        ids.sort(key=lambda i: used[::-1].index(i) if i in used else 10**6, reverse=True)
+        pick = ids[0]
+        save(MUSIC_USED, (used + [pick])[-200:])
+        return {"audio_id": pick, "title": fav[pick].get("title", "?"), "display_artist": fav[pick].get("artist", ""),
+                "download_url": fav[pick].get("preview", "")}
+    cands = [c for c in _music_cache["list"] if str(c["audio_id"]) != str(avoid) and str(c["audio_id"]) not in block]
     used = load(MUSIC_USED, [])
     fresh = [c for c in cands if str(c["audio_id"]) not in used[-40:]] or cands
     if not fresh: return None
@@ -929,6 +949,7 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 {form("idea", "<input type=text name=text placeholder='Your idea in Hinglish (mistakes OK) → English + Hindi cards'> <button style='background:#0969da'>✍️ Make cards</button></form>")}<br>
 {form("exact", "<input type=text name=text placeholder='Exact words (no AI changes)'> <button style='background:#0969da'>📝 Make card</button></form>")}<br>
 {form("run", "<button style='background:#8250df'>🌅 Make today's samples now</button></form>")}
+<h3>Music</h3><p><a href=/music style='color:#8ab4f8'>🎵 Open the music library</a> - listen, mark ⭐ the songs you like, 🚫 the ones you never want.</p>
 <h3>Telegram</h3>
 {form("tgtest", "<button style='background:#229ed9'>🔧 Test Telegram</button></form>")}<br>
 {form("tgresend", "<button style='background:#229ed9'>📲 Send waiting cards to Telegram</button></form>")}
@@ -976,6 +997,53 @@ def portal_run():
     if not _check(): return "expired page, go back and refresh", 403
     threading.Thread(target=daily_run).start()
     _flash["msg"] = "Making today's samples… refresh in ~30 seconds."; time.sleep(1.5); return redirect("/")
+
+@app.get("/music")
+def music_page():
+    if not music_on(): return "Music is not set up (no IG_MUSIC_TOKEN).", 200
+    fav, block, _ = music_prefs()
+    try:
+        _music_cache.update(t=time.time(), list=music_candidates())
+    except Exception as e:
+        return f"Could not load music from Instagram: {escape(_hide(e))}", 200
+    T = PORTAL_TOKEN
+    def row(a):
+        i = str(a["audio_id"])
+        b = lambda act, label, col: (f"<form method=post action=/musicpref style='display:inline'><input type=hidden name=t value={T}>"
+                                     f"<input type=hidden name=id value='{escape(i)}'><input type=hidden name=title value='{escape(a.get('title',''))}'>"
+                                     f"<input type=hidden name=artist value='{escape(a.get('display_artist',''))}'>"
+                                     f"<input type=hidden name=preview value='{escape(a.get('download_url') or '')}'>"
+                                     f"<input type=hidden name=a value={act}><button style='background:{col}'>{label}</button></form>")
+        star = "⭐ " if i in fav else ""
+        player = f"<audio controls preload=none src='{escape(a['download_url'])}'></audio>" if a.get("download_url") else "<i>no preview</i>"
+        return (f"<tr><td>{star}<b>{escape(a.get('title','?'))}</b><br><small>{escape(a.get('display_artist',''))}</small></td>"
+                f"<td>{player}</td><td>{b('fav','⭐ Use','#1a7f37')} {b('block','🚫 Never','#a40e26')}"
+                f"{' ' + b('unfav','Remove ⭐','#555') if i in fav else ''}</td></tr>")
+    rows = "".join(row(a) for a in _music_cache["list"][:40])
+    favs = "".join(f"<li>⭐ {escape(v.get('title','?'))} - {escape(v.get('artist',''))}</li>" for v in fav.values()) or "<li>None yet</li>"
+    note = ("✅ Only your ⭐ songs are used." if len(fav) >= 3 else
+            f"Mark at least 3 songs with ⭐ and the agent will use ONLY those. ({len(fav)} so far)")
+    return f"""<html><head><meta charset=utf-8><title>Music library</title><style>body{{font-family:sans-serif;background:#111;
+color:#eee;padding:24px;max-width:1100px;margin:auto}} td{{padding:8px;border-bottom:1px solid #333}}
+button{{color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}}</style></head><body>
+<p><a href=/ style=color:#8ab4f8>← back</a></p><h2>🎵 Music library</h2><p><b>{note}</b> Blocked songs are never used.</p>
+<h3>Your ⭐ songs</h3><ul>{favs}</ul><h3>Calm tracks Instagram offers (listen and decide)</h3><table>{rows}</table></body></html>"""
+
+@app.post("/musicpref")
+def music_pref():
+    if not _check(): return "expired page, go back and refresh", 403
+    fav, block, p = music_prefs()
+    i, act = request.form.get("id", ""), request.form.get("a", "")
+    if act == "fav":
+        fav[i] = {"title": request.form.get("title", ""), "artist": request.form.get("artist", ""),
+                  "preview": request.form.get("preview", "")}
+        if i in block: block.remove(i)
+    elif act == "unfav": fav.pop(i, None)
+    elif act == "block":
+        fav.pop(i, None)
+        if i not in block: block.append(i)
+    save(MUSIC_PREFS, p)
+    return redirect("/music")
 
 @app.post("/tgtest")
 def portal_tgtest():

@@ -113,34 +113,36 @@ def transcript(video_id, limit=20):
 
 # ---------------------------------------------------------------- 2. Claude writes the quotes
 VOICE = """You write for the Instagram page @digrajsir.says. Every line is said by Digraj Singh Rajput,
-CEO & Co-founder of Next Toppers and SPD Eduventures.
-AUDIENCE: ambitious, well-read young people in India and abroad - including international students and
-Master's/PhD scholars in the social sciences. They notice clichés, weak logic and wrong facts instantly.
-STANDARD (this is the whole job):
-- One sharp, original insight per line, in plain words. Think: a line a sociology professor and a
-  17-year-old would both screenshot. Crisp like Raj Shamani's best lines, but more intellectual.
-- Use real social-science ideas only where they genuinely fit: opportunity cost, compounding, institutions,
-  incentives, path dependence, social mobility, the social contract, rights and duties, division of labour,
-  scarcity, history's lessons, the Indian Constitution. Never force a metaphor (bad: "Federalism shares
-  power, so share your time").
-- No clichés ("hard work pays off", "never give up", "believe in yourself"), no generic quote-page filler.
-- No famous quotes or close paraphrases of famous people. Everything must be original.
-- Facts must be 100% correct (dates, numbers, names). If unsure, don't use a fact.
+CEO & Co-founder of Next Toppers and SPD Eduventures, who teaches and mentors lakhs of students.
+AUDIENCE: Indian students from Class 9 to college (boards, CUET, college exams, first jobs). Speak to them
+like a caring elder brother and teacher who truly understands their life.
+THE TOUCH (most important): every line must feel like it was written for THIS student's real life -
+exam pressure, results, the phone at midnight, comparing with friends, parents' sacrifices and
+expectations, self-doubt, last-bench days, hostel and college life, career confusion, starting again
+after a bad result. The student should think "this is about me" and want to screenshot or send it.
+STANDARD:
+- One clear, honest insight per line, in simple words a Class 9 student understands at first reading.
+- Social science (history, the Constitution, economics, society) only as a light, natural touch when it
+  fits - never a lecture, never a forced metaphor.
+- Warm and real, never preachy or insulting. No clichés ("hard work pays off", "never give up",
+  "believe in yourself"), no famous quotes or close copies of them.
+- Facts must be 100% correct. If unsure, don't use a fact.
 - No living politicians, no religion/caste/party politics, nothing that mocks any group.
 - English: flawless grammar and punctuation, max 25 words.
-- Hindi: correct, natural, standard Hindi in Devanagari with correct spelling and matras (e.g. ज़्यादा, वक़्त,
-  महँगा), never word-by-word translation, max 25 words.
-Style anchors from the page (tone and length): "You are not waiting for the right time. You are waiting
-for it to be easy. It won't be." / "Your phone is the most expensive thing you own, because it costs you hours."
+- Hindi: correct, natural, everyday Hindi in Devanagari with correct spelling, matras and nukta
+  (e.g. ज़्यादा, वक़्त, फ़ोन), never word-by-word translation, max 25 words.
+Style anchors from the page: "You are not waiting for the right time. You are waiting for it to be easy.
+It won't be." / "Your phone is the most expensive thing you own, because it costs you hours."
 """
 
 EDITOR_PROMPT = """You are the strict final editor for the Instagram page @digrajsir.says (Digraj Singh Rajput,
-CEO & Co-founder of Next Toppers and SPD Eduventures; audience includes social-science PhD scholars).
+CEO & Co-founder of Next Toppers and SPD Eduventures; audience: students from Class 9 to college).
 Check each line below:
 1. Fix every grammar, spelling and punctuation mistake (English and Hindi; Hindi must be correct standard
    Devanagari with right matras and nukta, and sound natural, not translated).
 2. Check every fact. If a fact is wrong or doubtful, fix it or REMOVE the line.
-3. REMOVE lines that are clichés, weak, confusing, forced metaphors, or close copies of famous quotes.
+3. REMOVE lines that are clichés, preachy, confusing, too academic for a Class 9 student, forced
+   metaphors, close copies of famous quotes, or that a student would not relate to.
 Keep the meaning and the punch; do not make lines longer.
 Return ONLY a JSON list of the approved, corrected lines (it may be shorter than the input).
 Lines:
@@ -184,8 +186,8 @@ Transcript:
 {text}"""
 
 ORIGINAL_PROMPT = """{voice}
-TASK: Write {n} NEW, ORIGINAL one-liners. Vary the angle: some on discipline and ambition, some on how
-society and history work, some on learning and thinking, some for researchers and scholars.
+TASK: Write {n} NEW, ORIGINAL one-liners. Vary the moment: exam days, results, phone and focus,
+comparison, parents, self-doubt, consistency, college life, career choices, failing and restarting.
 About {hindi} of them in Hindi (Devanagari); the rest in English.
 Do NOT repeat or closely copy any of these recent lines:
 {avoid}

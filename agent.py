@@ -332,9 +332,14 @@ def send_preview(qid, text, path, source):
         kb = {"inline_keyboard": [[{"text": "✅ Post", "callback_data": f"ok:{qid}"},
                                    {"text": "🔄 Change", "callback_data": f"re:{qid}"},
                                    {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]}
-        with open(path, "rb") as f:
-            requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap,
-                          "reply_markup": json.dumps(kb)}, files={"photo": f})
+        try:
+            with open(path, "rb") as f:
+                r = requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap[:1000],
+                                  "reply_markup": json.dumps(kb)}, files={"photo": f}).json()
+            if not r.get("ok"): raise RuntimeError(r.get("description", r))
+            print("telegram: sent card", qid, flush=True)
+        except Exception as e:
+            print("TELEGRAM SEND FAILED for card", qid, ":", _hide(e), flush=True)
     if E("WHATSAPP_TOKEN"):
         if wa_window_open():
             wa_send_image_with_buttons(qid, cap, path)
@@ -378,8 +383,24 @@ def wa_user_replied():
         wa_send_image_with_buttons(qid, cap, path)
 
 def tg_text(msg):
-    if E("TELEGRAM_BOT_TOKEN"):
-        requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "text": msg})
+    if not E("TELEGRAM_BOT_TOKEN"): return False, "no TELEGRAM_BOT_TOKEN"
+    try:
+        r = requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "text": msg}).json()
+        if not r.get("ok"): raise RuntimeError(r.get("description", r))
+        return True, "sent"
+    except Exception as e:
+        err = _hide(e); print("TELEGRAM MESSAGE FAILED:", err, flush=True); return False, err
+
+def resend_pending_to_telegram():
+    n = 0
+    for k, v in load(QUEUE_FILE, {}).items():
+        if v.get("status") == "pending":
+            wa = os.environ.pop("WHATSAPP_TOKEN", None)
+            try: send_preview(k, v["text"], v["image"], v.get("source", ""))
+            finally:
+                if wa is not None: os.environ["WHATSAPP_TOKEN"] = wa
+            n += 1
+    return n
 
 def wa_headers():
     return {"Authorization": f"Bearer {E('WHATSAPP_TOKEN')}"}
@@ -492,7 +513,10 @@ def telegram_loop():
     while True:
         try:
             ups = requests.get(f"{TG}/getUpdates", params={"timeout": 50, "offset": offset}, timeout=60).json()
+            if not ups.get("ok"):
+                print("TELEGRAM POLL ERROR:", ups.get("description", ups), flush=True); time.sleep(10); continue
             for u in ups.get("result", []):
+                print("telegram: received", "button" if "callback_query" in u else "message", flush=True)
                 offset = u["update_id"] + 1
                 if "callback_query" in u:
                     cq = u["callback_query"]
@@ -516,6 +540,9 @@ def telegram_loop():
                         tg_text(f"👍 Now up to {parts[1]} posts per day.")
                     else:
                         tg_text(f"Current limit: {post_limit()} posts per day. Change it like: /limit 5")
+                elif t.startswith("/cards"):
+                    n = resend_pending_to_telegram()
+                    tg_text(f"📬 Sent {n} waiting card(s)." if n else "No cards waiting. Send /run to make some.")
                 elif t.startswith("/status"):
                     q = load(QUEUE_FILE, {}); today = dt.datetime.now(IST).date().isoformat()
                     tg_text(f"📊 Posted today: {sum(1 for x in q.values() if x.get('posted_on') == today)} of {post_limit()}\n"
@@ -528,7 +555,7 @@ def telegram_loop():
                             "↩️ Reply to any preview with your words – I make a corrected new card\n"
                             "/quote <idea> – same as typing an idea\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
-                            "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n"
+                            "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n/cards – send me all waiting cards again\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except requests.exceptions.ReadTimeout:
             pass  # normal: no new Telegram messages in the last minute
@@ -629,6 +656,9 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 {form("idea", "<input type=text name=text placeholder='Your idea in Hinglish (mistakes OK) → English + Hindi cards'> <button style='background:#0969da'>✍️ Make cards</button></form>")}<br>
 {form("exact", "<input type=text name=text placeholder='Exact words (no AI changes)'> <button style='background:#0969da'>📝 Make card</button></form>")}<br>
 {form("run", "<button style='background:#8250df'>🌅 Make today's samples now</button></form>")}
+<h3>Telegram</h3>
+{form("tgtest", "<button style='background:#229ed9'>🔧 Test Telegram</button></form>")}<br>
+{form("tgresend", "<button style='background:#229ed9'>📲 Send waiting cards to Telegram</button></form>")}
 <h3>Daily post limit</h3>
 {form("limit", f"<input type=text name=n value='{post_limit()}' style='width:60px'> <button style='background:#555'>Save</button></form>")}
 <h3>Recently posted</h3><ul>{done or "<li>Nothing yet</li>"}</ul>
@@ -672,6 +702,20 @@ def portal_run():
     if not _check(): return "expired page, go back and refresh", 403
     threading.Thread(target=daily_run).start()
     _flash["msg"] = "Making today's samples… refresh in ~30 seconds."; time.sleep(1.5); return redirect("/")
+
+@app.post("/tgtest")
+def portal_tgtest():
+    if not _check(): return "expired page, go back and refresh", 403
+    ok, info = tg_text("🔧 Test from the background agent: Telegram works!")
+    _flash["msg"] = "✅ Telegram works - check your DSR Approvals chat." if ok else f"❌ Telegram failed: {info}"
+    return redirect("/")
+
+@app.post("/tgresend")
+def portal_tgresend():
+    if not _check(): return "expired page, go back and refresh", 403
+    n = resend_pending_to_telegram()
+    _flash["msg"] = (f"Sent {n} card(s) to Telegram. Not there? Click Test Telegram." if n else "No cards waiting.")
+    return redirect("/")
 
 @app.post("/limit")
 def portal_limit():
@@ -770,6 +814,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(5), tg_text("🟢 DSR agent started on the computer. Send /help for the menu.")),
+                     daemon=True).start()
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
     print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)

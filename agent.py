@@ -143,12 +143,12 @@ def _gemini(prompt):
     models = [E("GEMINI_MODEL", "gemini-flash-latest"), E("GEMINI_FALLBACK_MODEL", "gemini-flash-lite-latest")]
     last = None
     for model in models:
-        for wait in (0, 3, 8):
+        for wait in (0, 4):
             time.sleep(wait)
             try:
                 r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                                   headers={"x-goog-api-key": E("GEMINI_API_KEY")},
-                                  json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=90).json()
+                                  json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=25).json()
             except Exception as e:
                 last = str(e); continue
             if "candidates" in r:
@@ -642,6 +642,7 @@ def cli_check():
         return f"connected to @{r['username']} (nothing was posted)"
     def t_ai():
         if not has_ai(): raise RuntimeError("no GEMINI_API_KEY / ANTHROPIC_API_KEY (free mode uses the quote bank)")
+        print("       (asking the AI, can take up to 1 minute if it is busy...)", flush=True)
         return "AI replied: " + ai("Reply with exactly: AI works")[:40]
     def t_youtube():
         if not E("YOUTUBE_API_KEY"): raise RuntimeError("no YOUTUBE_API_KEY")

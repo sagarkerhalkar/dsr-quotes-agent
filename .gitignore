@@ -1,0 +1,5 @@
+.env
+queue.json
+seen_videos.json
+out/
+__pycache__/

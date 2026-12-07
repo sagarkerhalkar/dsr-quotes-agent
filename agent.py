@@ -1,0 +1,311 @@
+"""
+DSR Quotes Agent — @digrajsir.says
+-----------------------------------
+Daily flow:
+  1. Pull latest videos from DSR / Next Toppers YouTube channels, read transcripts
+  2. Claude turns them into English one-liners (social science + motivation)
+  3. Each quote is rendered in the black tweet-card template
+  4. Preview goes to your Telegram bot AND WhatsApp, with Approve / Reject buttons
+  5. Only when you tap Approve -> it posts to Instagram on your behalf
+
+You can also send your own line:  /quote Your text here   (Telegram)
+                         or       QUOTE Your text here    (WhatsApp)
+
+Run:  python agent.py
+"""
+import os, json, time, uuid, threading, datetime as dt
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+from flask import Flask, request
+
+from render import render
+
+load_dotenv()
+E = os.environ.get
+HERE = Path(__file__).parent
+OUT = HERE / "out"; OUT.mkdir(exist_ok=True)
+QUEUE_FILE = HERE / "queue.json"
+SEEN_FILE = HERE / "seen_videos.json"
+
+TG = f"https://api.telegram.org/bot{E('TELEGRAM_BOT_TOKEN')}"
+GRAPH = "https://graph.facebook.com/v21.0"
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+
+# ---------------------------------------------------------------- storage
+def load(p, d):
+    return json.loads(p.read_text()) if p.exists() else d
+
+def save(p, v):
+    p.write_text(json.dumps(v, indent=2, ensure_ascii=False))
+
+lock = threading.Lock()
+
+def add_to_queue(text, source):
+    qid = uuid.uuid4().hex[:8]
+    path = OUT / f"{qid}.jpg"
+    render(text, path)
+    with lock:
+        q = load(QUEUE_FILE, {})
+        q[qid] = {"text": text, "source": source, "image": str(path), "status": "pending"}
+        save(QUEUE_FILE, q)
+    send_preview(qid, text, path, source)
+    return qid
+
+# ---------------------------------------------------------------- 1. YouTube content
+CHANNELS = json.loads((HERE / "channels.json").read_text())
+
+def uploads_playlist(handle):
+    """Each channel's 'uploads' playlist. Costs 1 quota unit (search costs 100)."""
+    r = requests.get("https://www.googleapis.com/youtube/v3/channels", params={
+        "part": "contentDetails", "forHandle": handle, "key": E("YOUTUBE_API_KEY")}).json()
+    if not r.get("items"): return None
+    return r["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+
+def latest_videos(n=2):
+    """Newest videos from the channels in channels.json -> "use_for_dsr_quotes".
+    Only Digraj sir's channels are used, because every card says 'Digraj Singh Rajput'."""
+    vids = []
+    for h in CHANNELS["use_for_dsr_quotes"]:
+        pl = uploads_playlist(h)
+        if not pl:
+            print("Channel not found:", h); continue
+        r = requests.get("https://www.googleapis.com/youtube/v3/playlistItems", params={
+            "part": "snippet", "playlistId": pl, "maxResults": n, "key": E("YOUTUBE_API_KEY")}).json()
+        for it in r.get("items", []):
+            vids.append({"id": it["snippet"]["resourceId"]["videoId"],
+                         "title": it["snippet"]["title"], "channel": h,
+                         "date": it["snippet"].get("publishedAt", "")})
+    return sorted(vids, key=lambda v: v["date"], reverse=True)
+
+def transcript(video_id):
+    from youtube_transcript_api import YouTubeTranscriptApi
+    try:
+        t = YouTubeTranscriptApi().fetch(video_id, languages=["en", "hi"])
+        return " ".join(s.text for s in t)[:15000]
+    except Exception as e:
+        print("No transcript for", video_id, e); return ""
+
+# ---------------------------------------------------------------- 2. Claude writes the quotes
+PROMPT = """You write one-liners for the Instagram page @digrajsir.says (Digraj Singh Rajput, Next Toppers).
+Style examples (match this voice exactly):
+- You didn't come this far to only come this far.
+- Every "no" moves you closer to the right "yes."
+- Protect your peace like it's your rent.
+- Your phone is the most expensive thing you own, because it costs you hours.
+- You are not waiting for the right time. You are waiting for it to be easy. It won't be.
+
+Theme: SOCIAL SCIENCE + MOTIVATION. Use history, polity/Constitution, geography, economics,
+sociology as the metaphor, and turn it into a life lesson students and young people relate to.
+Rules: English only, max 25 words, no hashtags, no emojis, no fake facts (only use facts you
+are certain of), no names of living politicians, no religion/caste/political sides.
+Base the ideas on what Digraj sir actually says in the transcript below (it may be in Hindi).
+
+Return ONLY a JSON list of {n} strings.
+
+Video: {title}
+Transcript:
+{text}"""
+
+def write_quotes(title, text, n=3):
+    r = requests.post("https://api.anthropic.com/v1/messages", headers={
+        "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
+        "content-type": "application/json"}, json={
+        "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 800,
+        "messages": [{"role": "user", "content": PROMPT.format(n=n, title=title, text=text or "(no transcript - use the title)")}]
+    }).json()
+    raw = r["content"][0]["text"].strip()
+    raw = raw[raw.find("["): raw.rfind("]") + 1]
+    return json.loads(raw)
+
+HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
+"{text}"
+
+Turn it into a short, punchy one-liner (max 25 words) in Digraj sir's voice, keeping the meaning.
+Return ONLY JSON: {{"english": "...", "hindi": "... (pure Hindi in Devanagari script)"}}"""
+
+def claude(prompt, max_tokens=800):
+    r = requests.post("https://api.anthropic.com/v1/messages", headers={
+        "x-api-key": E("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
+        "content-type": "application/json"}, json={
+        "model": E("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}]}).json()
+    return r["content"][0]["text"].strip()
+
+def from_hinglish(text, via):
+    """Your Hinglish idea -> an English card AND a Hindi card, both sent for approval."""
+    raw = claude(HINGLISH_PROMPT.format(text=text))
+    out = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+    lang = E("HINGLISH_OUTPUT", "both")  # both | english | hindi
+    if lang in ("both", "english"): add_to_queue(out["english"], f"Your idea ({via}) - English")
+    if lang in ("both", "hindi"):   add_to_queue(out["hindi"],   f"Your idea ({via}) - Hindi")
+
+def daily_run():
+    seen = load(SEEN_FILE, [])
+    made = 0
+    for v in latest_videos():
+        if v["id"] in seen: continue
+        for q in write_quotes(v["title"], transcript(v["id"])):
+            add_to_queue(q, f"YouTube: {v['title']} (youtu.be/{v['id']})"); made += 1
+        seen.append(v["id"])
+        if made >= int(E("QUOTES_PER_DAY", "3")): break
+    save(SEEN_FILE, seen)
+    if not made:
+        tg_text("No new videos today. Send /quote <your line> to add one yourself.")
+
+# ---------------------------------------------------------------- 3. Previews (Telegram + WhatsApp)
+def send_preview(qid, text, path, source):
+    cap = f"New post for approval\n\n\"{text}\"\n\nSource: {source}\nID: {qid}"
+    if E("TELEGRAM_BOT_TOKEN"):
+        kb = {"inline_keyboard": [[{"text": "✅ Approve & Post", "callback_data": f"ok:{qid}"},
+                                   {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]}
+        with open(path, "rb") as f:
+            requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap,
+                          "reply_markup": json.dumps(kb)}, files={"photo": f})
+    if E("WHATSAPP_TOKEN"):
+        wa_send_image_with_buttons(qid, cap, path)
+
+def tg_text(msg):
+    if E("TELEGRAM_BOT_TOKEN"):
+        requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "text": msg})
+
+def wa_headers():
+    return {"Authorization": f"Bearer {E('WHATSAPP_TOKEN')}"}
+
+def wa_send_image_with_buttons(qid, cap, path):
+    with open(path, "rb") as f:
+        media = requests.post(f"{GRAPH}/{E('WHATSAPP_PHONE_ID')}/media", headers=wa_headers(),
+                              data={"messaging_product": "whatsapp", "type": "image/jpeg"},
+                              files={"file": (Path(path).name, f, "image/jpeg")}).json()
+    requests.post(f"{GRAPH}/{E('WHATSAPP_PHONE_ID')}/messages", headers=wa_headers(), json={
+        "messaging_product": "whatsapp", "to": E("WHATSAPP_TO"), "type": "interactive",
+        "interactive": {"type": "button",
+                        "header": {"type": "image", "image": {"id": media.get("id")}},
+                        "body": {"text": cap[:1024]},
+                        "action": {"buttons": [
+                            {"type": "reply", "reply": {"id": f"ok:{qid}", "title": "Approve & Post"}},
+                            {"type": "reply", "reply": {"id": f"no:{qid}", "title": "Reject"}}]}}})
+
+def wa_text(msg):
+    if E("WHATSAPP_TOKEN"):
+        requests.post(f"{GRAPH}/{E('WHATSAPP_PHONE_ID')}/messages", headers=wa_headers(), json={
+            "messaging_product": "whatsapp", "to": E("WHATSAPP_TO"), "type": "text", "text": {"body": msg}})
+
+def notify(msg):
+    tg_text(msg); wa_text(msg)
+
+# ---------------------------------------------------------------- 4. Approve -> Instagram
+def public_url(path):
+    """Instagram needs a public image URL. Uploads to imgbb (free key at api.imgbb.com)."""
+    import base64
+    with open(path, "rb") as f:
+        r = requests.post("https://api.imgbb.com/1/upload", data={
+            "key": E("IMGBB_API_KEY"), "image": base64.b64encode(f.read())}).json()
+    return r["data"]["url"]
+
+def post_to_instagram(path, caption):
+    ig, tok = E("IG_USER_ID"), E("IG_ACCESS_TOKEN")
+    GRAPH = f"https://{E('IG_API_HOST', 'graph.instagram.com')}/v21.0"  # Instagram Login route, no FB Page needed
+    c = requests.post(f"{GRAPH}/{ig}/media", data={"image_url": public_url(path),
+                      "caption": caption, "access_token": tok}).json()
+    if "id" not in c: raise RuntimeError(c)
+    for _ in range(10):  # wait until container is ready
+        s = requests.get(f"{GRAPH}/{c['id']}", params={"fields": "status_code", "access_token": tok}).json()
+        if s.get("status_code") == "FINISHED": break
+        time.sleep(3)
+    p = requests.post(f"{GRAPH}/{ig}/media_publish", data={"creation_id": c["id"], "access_token": tok}).json()
+    if "id" not in p: raise RuntimeError(p)
+    return p["id"]
+
+def handle_decision(data, who):
+    action, qid = data.split(":", 1)
+    with lock:
+        q = load(QUEUE_FILE, {})
+        item = q.get(qid)
+        if not item or item["status"] != "pending":
+            return notify(f"{qid}: already handled or not found.")
+        item["status"] = "approved" if action == "ok" else "rejected"
+        save(QUEUE_FILE, q)
+    if action == "no":
+        return notify(f"❌ Rejected {qid} ({who}). Not posted.")
+    try:
+        caption = item["text"] + "\n\n" + E("IG_CAPTION_SUFFIX", "")
+        pid = post_to_instagram(item["image"], caption.strip())
+        with lock:
+            q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid; save(QUEUE_FILE, q)
+        notify(f"✅ Posted to Instagram ({who}): \"{item['text']}\"")
+    except Exception as e:
+        with lock:
+            q = load(QUEUE_FILE, {}); q[qid]["status"] = "pending"; save(QUEUE_FILE, q)
+        notify(f"⚠️ Instagram post failed for {qid}: {e}")
+
+# ---------------------------------------------------------------- Telegram listener (long polling)
+def telegram_loop():
+    offset = 0
+    while True:
+        try:
+            ups = requests.get(f"{TG}/getUpdates", params={"timeout": 50, "offset": offset}, timeout=60).json()
+            for u in ups.get("result", []):
+                offset = u["update_id"] + 1
+                if "callback_query" in u:
+                    cq = u["callback_query"]
+                    if str(cq["message"]["chat"]["id"]) != str(E("TELEGRAM_CHAT_ID")): continue
+                    requests.post(f"{TG}/answerCallbackQuery", data={"callback_query_id": cq["id"]})
+                    handle_decision(cq["data"], "Telegram")
+                msg = u.get("message", {})
+                if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
+                t = msg.get("text", "")
+                if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
+                elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
+                elif t.startswith("/run"): threading.Thread(target=daily_run).start()
+                elif t.startswith("/start") or t.startswith("/help"):
+                    tg_text("/quote <idea in Hinglish> – I make English + Hindi versions\n"
+                            "/exact <text> – post exactly what you typed\n/run – fetch from YouTube now")
+        except Exception as e:
+            print("telegram error", e); time.sleep(5)
+
+# ---------------------------------------------------------------- WhatsApp webhook (Flask)
+app = Flask(__name__)
+
+@app.get("/whatsapp")
+def wa_verify():
+    if request.args.get("hub.verify_token") == E("WHATSAPP_VERIFY_TOKEN"):
+        return request.args.get("hub.challenge", "")
+    return "forbidden", 403
+
+@app.post("/whatsapp")
+def wa_incoming():
+    body = request.get_json(silent=True) or {}
+    for entry in body.get("entry", []):
+        for ch in entry.get("changes", []):
+            for m in ch.get("value", {}).get("messages", []):
+                if m.get("from") != E("WHATSAPP_TO"): continue  # only you can approve
+                if m.get("type") == "interactive":
+                    threading.Thread(target=handle_decision,
+                                     args=(m["interactive"]["button_reply"]["id"], "WhatsApp")).start()
+                elif m.get("type") == "text":
+                    t = m["text"]["body"]
+                    if t.upper().startswith("EXACT "):
+                        threading.Thread(target=add_to_queue, args=(t[6:].strip(), "Your exact text (WhatsApp)")).start()
+                    elif t.upper().startswith("QUOTE "):
+                        threading.Thread(target=from_hinglish, args=(t[6:].strip(), "WhatsApp")).start()
+                    else:  # any other message = an idea in Hinglish
+                        threading.Thread(target=from_hinglish, args=(t.strip(), "WhatsApp")).start()
+    return "ok"
+
+# ---------------------------------------------------------------- daily scheduler
+def scheduler():
+    hh, mm = map(int, E("DAILY_TIME_IST", "09:00").split(":"))
+    last = None
+    while True:
+        now = dt.datetime.now(IST)
+        if (now.hour, now.minute) == (hh, mm) and last != now.date():
+            last = now.date(); threading.Thread(target=daily_run).start()
+        time.sleep(30)
+
+if __name__ == "__main__":
+    if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
+    threading.Thread(target=scheduler, daemon=True).start()
+    print("DSR agent running. Telegram polling + WhatsApp webhook on :%s/whatsapp" % E("PORT", "8000"))
+    app.run(host="0.0.0.0", port=int(E("PORT", "8000")))

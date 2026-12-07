@@ -1,0 +1,46 @@
+{
+  "_note": "Move a handle into use_for_dsr_quotes to make the agent read it. Only channels where Digraj sir speaks should be there, because every card is signed 'Digraj Singh Rajput'.",
+  "use_for_dsr_quotes": [
+    "@DigrajSinghRajput214",
+    "@DigrajSir-Class9-10",
+    "@teamdsr-official",
+    "@Dsrunfiltered",
+    "@thesocialbrains-DSR",
+    "@NextToppers23",
+    "@NextToppers11Humanities",
+    "@NextToppers12Humanities",
+    "@prarambhhumanities",
+    "@Aarambh9_10"
+  ],
+  "other_next_toppers_youtube": [
+    "@NextToppers_Olympiad",
+    "@nexttopperscasual",
+    "@NextToppersScience",
+    "@NextToppers-12thScience",
+    "@prarambhsciencenexttoppers",
+    "@NextToppers11thCommerce",
+    "@NextToppers12Commerce",
+    "@PrarambhCommerce28",
+    "@CommerceCasuals",
+    "@NextToppers.Juniors",
+    "@NextToppersJuniorversefun",
+    "@NextToppers-CUET",
+    "@theskilledbrainsofficial",
+    "@ExpHub",
+    "@exphub10th",
+    "@PrashantKirad11th12th-rb7xo",
+    "@PrashantKiradJuniors",
+    "@PrashantKiradvlogs",
+    "@ShobhitNirwan17",
+    "@ShobhitNirwan-9th",
+    "@MathsByShobhitNirwan",
+    "@ShobhitNirwanEmotions-yk1yi"
+  ],
+  "instagram": [
+    "next.toppers", "nexttopperscasual", "nexttoppers.science", "nexttoppers.commerce",
+    "nexttoppers_commercecasuals", "nexttoppers.humanities", "nexttoppersjuniors",
+    "nexttoppers.cuet", "digraj_singh_rajput", "team.dsrofficial", "dsr_unfiltered",
+    "the_social_brains", "theskilledbrains", "exphubofficial", "prashant_.kirad",
+    "prashant.kirad.vlogs", "shobhitnirwan", "shobhitnirwan_emotions"
+  ]
+}

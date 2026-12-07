@@ -1,10 +1,10 @@
 # DSR Quotes Agent (@digrajsir.says)
 
-Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-science + motivation one-liners in Digraj sir's voice, makes the black tweet-card image, and sends it to you on **WhatsApp** (Telegram optional). It posts to Instagram **only after you tap "Approve & Post"**.
+Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-science + motivation one-liners in Digraj sir's voice, makes the black tweet-card image, and sends it to you on **Telegram** (WhatsApp optional). It posts to Instagram **only after you tap "Approve & Post"**.
 
 ## How you use it each day
 - 8:30 AM IST: if you haven't messaged the bot in 24h, you get one message "Samples ready" — reply **YES** and the samples arrive (WhatsApp rule)
-- 10 samples arrive on WhatsApp (change `QUOTES_PER_DAY`, max 25)
+- 10 samples arrive on Telegram (change `QUOTES_PER_DAY`, max 25)
 - Each has 3 buttons: **✅ Post** (goes live on Instagram), **🔄 Change** (I make a new version of that one), **❌ Reject**
 - Only 2 can go live per day (`DAILY_POST_LIMIT`); extra approvals wait for tomorrow
 - Have an idea? Just type it on WhatsApp in Hinglish (e.g. `padhai boring lagti hai par result boring nahi hota`). You get back an **English card and a Hindi card**; approve the one you want. On Telegram use `/quote your idea`.
@@ -16,10 +16,10 @@ Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-s
 2. **Copy** `.env.example` to `.env` and fill in the keys below.
 3. **Claude key:** console.anthropic.com → API Keys.
 4. **YouTube key:** Google Cloud Console → enable "YouTube Data API v3" → create API key. Check the channel handles in `YOUTUBE_HANDLES`.
-5. **Telegram bot (optional, skip if using WhatsApp only):** message @BotFather → `/newbot` → copy the token. Send your bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` to see your `chat.id`.
+5. **Telegram bot (main channel):** message @BotFather → `/newbot` → copy the token. Send your bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` to see your `chat.id`.
 6. **Instagram:** switch @digrajsir.says to a Professional (Creator/Business) account and link it to a Facebook Page. In developers.facebook.com create an app, add *Instagram Graph API*, generate a long-lived token with `instagram_basic, instagram_content_publish, pages_show_list`. Get `IG_USER_ID` from `/me/accounts?fields=instagram_business_account`.
 7. **Image hosting:** free key from api.imgbb.com (Instagram requires a public image link).
-8. **WhatsApp (main channel):** use a separate number for the bot (new SIM is easiest), or connect your existing WhatsApp Business app number via *coexistence*. Create a **Utility** message template named `daily_samples_ready` with text like "Today's DSR post samples are ready. Reply YES to see them." and wait for Meta to approve it. in the same Meta app add *WhatsApp* → copy the phone number ID and token. Set webhook URL to `https://<your-server>/whatsapp` with your `WHATSAPP_VERIFY_TOKEN`, subscribe to `messages`.
+8. **WhatsApp (optional, leave empty to skip):** use a separate number for the bot (new SIM is easiest), or connect your existing WhatsApp Business app number via *coexistence*. Create a **Utility** message template named `daily_samples_ready` with text like "Today's DSR post samples are ready. Reply YES to see them." and wait for Meta to approve it. in the same Meta app add *WhatsApp* → copy the phone number ID and token. Set webhook URL to `https://<your-server>/whatsapp` with your `WHATSAPP_VERIFY_TOKEN`, subscribe to `messages`.
 9. **Run:** `python agent.py`. Keep it on a server that's always on (Railway, Render, a small VPS, or an office PC).
 
 ## Files

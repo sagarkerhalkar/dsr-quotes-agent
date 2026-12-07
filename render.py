@@ -1,31 +1,85 @@
-"""Render a quote in the @digrajsir.says tweet-card template (1280x1280)."""
-import sys, textwrap
+"""Render a quote in the @digrajsir.says tweet-card style.
+
+Instagram's own size: 1080 x 1350 (4:5). Everything stays inside the centre
+so nothing gets cut when the profile grid shows posts as 3:4 rectangles.
+"""
+import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).parent
-FONT = str(HERE / "assets/LiberationSans-Regular.ttf")
-SIZE, X, Y0, MAXW, LH, FS = 1280, 128, 642, 880, 72, 47
+A = HERE / "assets"
+FONT = str(A / "LiberationSans-Regular.ttf")
+BOLD = str(A / "LiberationSans-Bold.ttf")
+HINDI_FONT = str(A / "Poppins-Regular.ttf")
 
-def wrap(draw, text, font):
+W, H = 1080, 1350
+LEFT = 110                    # grid crop removes ~34 px each side; keep a wide margin
+MAXW = W - 2 * LEFT           # 860 px for the text
+NAME, HANDLE = "Digraj Singh Rajput", "@DigrajSinghRajput"
+
+
+def is_hindi(t):
+    return any("ऀ" <= c <= "ॿ" for c in t)
+
+
+def wrap(draw, text, font, maxw):
     lines, cur = [], ""
     for w in text.split():
         t = (cur + " " + w).strip()
-        if draw.textlength(t, font=font) <= MAXW: cur = t
-        else: lines.append(cur); cur = w
-    lines.append(cur); return lines
+        if draw.textlength(t, font=font) <= maxw or not cur:
+            cur = t
+        else:
+            lines.append(cur); cur = w
+    lines.append(cur)
+    return lines
 
-HINDI_FONT = str(HERE / "assets/Poppins-Regular.ttf")
+
+def circle(img, size):
+    img = img.resize((size, size), Image.LANCZOS)
+    mask = Image.new("L", (size * 4, size * 4), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+    return img, mask.resize((size, size), Image.LANCZOS)
+
 
 def render(text, out, font_path=None):
-    if font_path is None:  # Hindi (Devanagari) text gets a font that supports it
-        font_path = HINDI_FONT if any("ऀ" <= c <= "ॿ" for c in text) else FONT
-    img = Image.new("RGB", (SIZE, SIZE), "black")
-    img.paste(Image.open(HERE / "assets/header.png"), (100, 440))
-    d = ImageDraw.Draw(img); f = ImageFont.truetype(font_path, FS)
-    for i, line in enumerate(wrap(d, text, f)):
-        d.text((X, Y0 + i * LH), line, font=f, fill="white")
-    img.save(out, quality=95); return out
+    text = " ".join(str(text).split())
+    font_path = font_path or (HINDI_FONT if is_hindi(text) else FONT)
+    img = Image.new("RGB", (W, H), "black")
+    d = ImageDraw.Draw(img)
+
+    # Bigger text for short quotes, smaller for long ones - always readable in the grid
+    for size in (68, 62, 56, 52, 48):
+        f = ImageFont.truetype(font_path, size)
+        lines = wrap(d, text, f, MAXW)
+        if len(lines) <= 7: break
+    lh = int(size * 1.42)
+
+    # Header (photo, name, blue tick, handle)
+    av = 124
+    name_f, handle_f = ImageFont.truetype(BOLD, 40), ImageFont.truetype(BOLD, 31)
+    header_h, gap = av, 64
+    block = header_h + gap + lh * len(lines)
+    top = max(150, (H - block) // 2 - 20)   # centred, a touch above the middle
+
+    pic, mask = circle(Image.open(A / "avatar.png").convert("RGB"), av)
+    img.paste(pic, (LEFT, top), mask)
+    tx = LEFT + av + 28
+    d.text((tx, top + 18), NAME, font=name_f, fill="white")
+    nw = d.textlength(NAME, font=name_f)
+    badge, bmask = circle(Image.open(A / "badge.png").convert("RGB"), 40)
+    img.paste(badge, (int(tx + nw + 14), top + 20), bmask)
+    d.text((tx, top + 72), HANDLE, font=handle_f, fill="#e7e7e7")
+
+    # Quote
+    y = top + header_h + gap
+    for line in lines:
+        d.text((LEFT, y), line, font=f, fill="white")
+        y += lh
+
+    img.save(out, quality=95)
+    return out
+
 
 if __name__ == "__main__":
     render(sys.argv[1], sys.argv[2])

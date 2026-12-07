@@ -48,7 +48,8 @@ def add_to_queue(text, source):
     render(text, path)
     with lock:
         q = load(QUEUE_FILE, {})
-        q[qid] = {"text": text, "source": source, "image": str(path), "status": "pending"}
+        q[qid] = {"text": text, "source": source, "image": str(path), "status": "pending",
+                  "made_at": dt.datetime.now(IST).isoformat()}
         save(QUEUE_FILE, q)
     send_preview(qid, text, path, source)
     return qid
@@ -79,13 +80,18 @@ def latest_videos(n=2):
                          "date": it["snippet"].get("publishedAt", "")})
     return sorted(vids, key=lambda v: v["date"], reverse=True)
 
-def transcript(video_id):
-    from youtube_transcript_api import YouTubeTranscriptApi
-    try:
-        t = YouTubeTranscriptApi().fetch(video_id, languages=["en", "hi"])
-        return " ".join(s.text for s in t)[:15000]
-    except Exception as e:
-        print("No transcript for", video_id, e); return ""
+def transcript(video_id, limit=20):
+    """What sir says in the video. Gives up after 20 seconds (YouTube sometimes blocks this)."""
+    out = {"text": ""}
+    def work():
+        try:
+            from youtube_transcript_api import YouTubeTranscriptApi
+            t = YouTubeTranscriptApi().fetch(video_id, languages=["hi", "en"])
+            out["text"] = " ".join(x.text for x in t)[:12000]
+        except Exception as e:
+            print("No transcript for", video_id, str(e)[:120], flush=True)
+    th = threading.Thread(target=work, daemon=True); th.start(); th.join(limit)
+    return out["text"]
 
 # ---------------------------------------------------------------- 2. Claude writes the quotes
 PROMPT = """You write one-liners for the Instagram page @digrajsir.says (Digraj Singh Rajput, Next Toppers).
@@ -111,7 +117,7 @@ Transcript:
 def write_quotes(title, text, n=3):
     raw = ai(PROMPT.format(n=n, title=title, text=text or "(no transcript - use the title)"))
     raw = raw[raw.find("["): raw.rfind("]") + 1]
-    return json.loads(raw)
+    return [str(x).strip() for x in json.loads(raw) if str(x).strip()][:n]
 
 HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
 "{text}"
@@ -217,12 +223,23 @@ Write ONE new, clearly different one-liner on a similar idea, same voice, max 25
 in the same language as the original (English, or Hindi in Devanagari). No hashtags, no emojis,
 no fake facts. Return ONLY the line."""
 
+PROGRESS = {"busy": False, "step": "", "since": None}
+
+def progress(step):
+    PROGRESS["step"] = step; print("[samples]", step, flush=True)
+
 def daily_run():
+    if PROGRESS["busy"]: return notify("⏳ Already making samples, please wait.")
+    PROGRESS.update(busy=True, since=dt.datetime.now(IST)); progress("starting")
     try:
         _daily_run()
     except Exception as e:
-        print("daily_run error, using quote bank:", e)
-        for q in from_bank(int(E("QUOTES_PER_DAY", "10"))): add_to_queue(q, "Quote bank")
+        print("daily_run error, using quote bank:", str(e)[:200], flush=True)
+        made = sum(1 for x in load(QUEUE_FILE, {}).values()
+                   if x.get("status") == "pending" and x.get("made_at", "") >= PROGRESS["since"].isoformat())
+        for q in from_bank(max(0, int(E("QUOTES_PER_DAY", "10")) - made)): add_to_queue(q, "Quote bank")
+    finally:
+        PROGRESS.update(busy=False, step="")
 
 def _daily_run():
     """Makes QUOTES_PER_DAY samples (10-25). You approve the best ones; only
@@ -235,13 +252,18 @@ def _daily_run():
     if not has_ai() or not E("YOUTUBE_API_KEY"):
         for q in from_bank(target): add_to_queue(q, "Quote bank")
         return
-    for v in latest_videos():
+    progress("checking sir's YouTube channels")
+    videos = [v for v in latest_videos() if v["id"] not in seen][:3]  # newest 3 new videos at most
+    for i, v in enumerate(videos, 1):
         if made >= target: break
-        if v["id"] in seen: continue
-        for q in write_quotes(v["title"], transcript(v["id"]), n=min(4, target - made)):
+        progress(f"video {i}/{len(videos)}: reading '{v['title'][:50]}'")
+        text = transcript(v["id"])
+        progress(f"video {i}/{len(videos)}: AI writing quotes")
+        for q in write_quotes(v["title"], text, n=min(4, target - made)):
             add_to_queue(q, f"YouTube: {v['title']} (youtu.be/{v['id']})"); made += 1
         seen.append(v["id"])
     save(SEEN_FILE, seen)
+    progress("adding the rest from the quote bank")
     if made < target:  # not enough new videos: fill the rest from the quote bank
         for q in from_bank(target - made): add_to_queue(q, "Quote bank"); made += 1
 
@@ -532,7 +554,7 @@ def portal():
     rows = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in _status_rows().items())
     msg = _flash.pop("msg", "") ; _flash["msg"] = ""
     form = lambda action, field: (f"<form method=post action=/{action}><input type=hidden name=t value={T}>{field}")
-    return f"""<html><head><meta charset=utf-8><title>DSR Agent</title><meta http-equiv=refresh content=60>
+    return f"""<html><head><meta charset=utf-8><title>DSR Agent</title><meta http-equiv=refresh content={10 if PROGRESS["busy"] else 60}>
 <style>body{{font-family:sans-serif;background:#111;color:#eee;padding:24px;max-width:1100px;margin:auto}}
 td{{padding:6px 14px;border-bottom:1px solid #333}} .card{{display:inline-block;vertical-align:top;width:300px;
 background:#1c1c1c;border:1px solid #333;border-radius:12px;padding:10px;margin:8px}} .card img{{width:100%;border-radius:8px}}
@@ -541,6 +563,7 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 .msg{{background:#1f3b26;padding:10px;border-radius:8px}} h3{{margin-top:28px}}</style></head><body>
 <h2>DSR Quotes Agent</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
 <table>{rows}</table>
+{(f"<p class=msg>⏳ Making samples… {escape(PROGRESS['step'])} (cards appear one by one, page refreshes every 10 s)</p>") if PROGRESS["busy"] else ""}
 <h3>Waiting for approval ({len(pending)})</h3>{cards}
 <h3>Make new cards</h3>
 {form("idea", "<input type=text name=text placeholder='Your idea in Hinglish (mistakes OK) → English + Hindi cards'> <button style='background:#0969da'>✍️ Make cards</button></form>")}<br>

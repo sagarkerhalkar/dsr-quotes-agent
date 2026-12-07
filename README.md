@@ -3,8 +3,9 @@
 Every day it reads the latest DSR / Next Toppers YouTube videos, writes social-science + motivation one-liners in Digraj sir's voice, makes the black tweet-card image, and sends it to you on **Telegram and WhatsApp**. It posts to Instagram **only after you tap "Approve & Post"**.
 
 ## How you use it each day
-- 9:00 AM IST: new previews arrive on Telegram + WhatsApp
-- Tap **Approve & Post** → it goes live on Instagram. Tap **Reject** → it's dropped.
+- 8:30 AM IST: 10 samples arrive on Telegram + WhatsApp (change `QUOTES_PER_DAY`, max 25)
+- Each has 3 buttons: **✅ Post** (goes live on Instagram), **🔄 Change** (I make a new version of that one), **❌ Reject**
+- Only 2 can go live per day (`DAILY_POST_LIMIT`); extra approvals wait for tomorrow
 - Have an idea? Just type it on WhatsApp in Hinglish (e.g. `padhai boring lagti hai par result boring nahi hota`). You get back an **English card and a Hindi card**; approve the one you want. On Telegram use `/quote your idea`.
 - Want your words exactly as typed (English or Hindi)? WhatsApp: `EXACT your text` · Telegram: `/exact your text`
 - Want it now instead of 9 AM? Telegram: `/run`

@@ -141,24 +141,38 @@ def from_hinglish(text, via):
     if lang in ("both", "english"): add_to_queue(out["english"], f"Your idea ({via}) - English")
     if lang in ("both", "hindi"):   add_to_queue(out["hindi"],   f"Your idea ({via}) - Hindi")
 
+CHANGE_PROMPT = """You write one-liners for @digrajsir.says (Digraj Singh Rajput). Theme: social science + motivation.
+The reviewer did NOT like this post and asked for a new one:
+"{old}"
+Write ONE new, clearly different one-liner on a similar idea, same voice, max 25 words,
+in the same language as the original (English, or Hindi in Devanagari). No hashtags, no emojis,
+no fake facts. Return ONLY the line."""
+
 def daily_run():
+    """Makes QUOTES_PER_DAY samples (10-25). You approve the best ones; only
+    DAILY_POST_LIMIT of them can go live each day."""
+    target = max(1, min(25, int(E("QUOTES_PER_DAY", "10"))))
     seen = load(SEEN_FILE, [])
     made = 0
+    tg_text(f"🌅 Good morning! Making {target} samples for today. "
+            f"Tap ✅ on the best {E('DAILY_POST_LIMIT', '2')}, 🔄 to get a new version, ❌ to drop.")
     for v in latest_videos():
+        if made >= target: break
         if v["id"] in seen: continue
-        for q in write_quotes(v["title"], transcript(v["id"])):
+        for q in write_quotes(v["title"], transcript(v["id"]), n=min(4, target - made)):
             add_to_queue(q, f"YouTube: {v['title']} (youtu.be/{v['id']})"); made += 1
         seen.append(v["id"])
-        if made >= int(E("QUOTES_PER_DAY", "3")): break
     save(SEEN_FILE, seen)
-    if not made:
-        tg_text("No new videos today. Send /quote <your line> to add one yourself.")
+    if made < target:  # not enough new videos: fill the rest from the general theme
+        for q in write_quotes("General social science + motivation (no new video)", "", n=target - made):
+            add_to_queue(q, "General theme"); made += 1
 
 # ---------------------------------------------------------------- 3. Previews (Telegram + WhatsApp)
 def send_preview(qid, text, path, source):
     cap = f"New post for approval\n\n\"{text}\"\n\nSource: {source}\nID: {qid}"
     if E("TELEGRAM_BOT_TOKEN"):
-        kb = {"inline_keyboard": [[{"text": "✅ Approve & Post", "callback_data": f"ok:{qid}"},
+        kb = {"inline_keyboard": [[{"text": "✅ Post", "callback_data": f"ok:{qid}"},
+                                   {"text": "🔄 Change", "callback_data": f"re:{qid}"},
                                    {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]}
         with open(path, "rb") as f:
             requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap,
@@ -185,6 +199,7 @@ def wa_send_image_with_buttons(qid, cap, path):
                         "body": {"text": cap[:1024]},
                         "action": {"buttons": [
                             {"type": "reply", "reply": {"id": f"ok:{qid}", "title": "Approve & Post"}},
+                            {"type": "reply", "reply": {"id": f"re:{qid}", "title": "Change"}},
                             {"type": "reply", "reply": {"id": f"no:{qid}", "title": "Reject"}}]}}})
 
 def wa_text(msg):
@@ -225,15 +240,27 @@ def handle_decision(data, who):
         item = q.get(qid)
         if not item or item["status"] != "pending":
             return notify(f"{qid}: already handled or not found.")
-        item["status"] = "approved" if action == "ok" else "rejected"
+        if action == "ok":
+            today = dt.datetime.now(IST).date().isoformat()
+            done = sum(1 for x in q.values() if x.get("posted_on") == today)
+            limit = int(E("DAILY_POST_LIMIT", "2"))
+            if done >= limit:  # keep it pending so it can be approved tomorrow
+                return notify(f"⏸️ Already posted {done} today (limit {limit}). "
+                              f"{qid} stays saved; tap ✅ on it again tomorrow.")
+        item["status"] = {"ok": "approved", "no": "rejected", "re": "changed"}[action]
         save(QUEUE_FILE, q)
     if action == "no":
         return notify(f"❌ Rejected {qid} ({who}). Not posted.")
+    if action == "re":
+        new = claude(CHANGE_PROMPT.format(old=item["text"])).strip().strip('"')
+        add_to_queue(new, f"New version of {qid} ({who})")
+        return
     try:
         caption = item["text"] + "\n\n" + E("IG_CAPTION_SUFFIX", "")
         pid = post_to_instagram(item["image"], caption.strip())
         with lock:
-            q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid; save(QUEUE_FILE, q)
+            q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid
+            q[qid]["posted_on"] = dt.datetime.now(IST).date().isoformat(); save(QUEUE_FILE, q)
         notify(f"✅ Posted to Instagram ({who}): \"{item['text']}\"")
     except Exception as e:
         with lock:
@@ -259,9 +286,11 @@ def telegram_loop():
                 if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
                 elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
                 elif t.startswith("/run"): threading.Thread(target=daily_run).start()
+                elif t.startswith("/change "): add_to_queue(claude(CHANGE_PROMPT.format(old=t[8:].strip())).strip().strip('"'), "Changed by you")
                 elif t.startswith("/start") or t.startswith("/help"):
                     tg_text("/quote <idea in Hinglish> – I make English + Hindi versions\n"
-                            "/exact <text> – post exactly what you typed\n/run – fetch from YouTube now")
+                            "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
+                            "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except Exception as e:
             print("telegram error", e); time.sleep(5)
 

@@ -154,7 +154,7 @@ def daily_run():
     target = max(1, min(25, int(E("QUOTES_PER_DAY", "10"))))
     seen = load(SEEN_FILE, [])
     made = 0
-    tg_text(f"🌅 Good morning! Making {target} samples for today. "
+    notify(f"🌅 Good morning! Making {target} samples for today. "
             f"Tap ✅ on the best {E('DAILY_POST_LIMIT', '2')}, 🔄 to get a new version, ❌ to drop.")
     for v in latest_videos():
         if made >= target: break
@@ -178,6 +178,39 @@ def send_preview(qid, text, path, source):
             requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap,
                           "reply_markup": json.dumps(kb)}, files={"photo": f})
     if E("WHATSAPP_TOKEN"):
+        if wa_window_open():
+            wa_send_image_with_buttons(qid, cap, path)
+        else:  # WhatsApp rule: outside 24h we may only send an approved template
+            with lock:
+                held = load(HELD_FILE, []); held.append([qid, cap, str(path)]); save(HELD_FILE, held)
+            wa_ping_template()
+
+# ---- WhatsApp 24-hour rule ------------------------------------------------
+# A business number can send normal messages only within 24h of YOUR last message.
+# Outside that, it sends one approved template ("Samples ready - reply YES"),
+# keeps the previews waiting, and delivers them the moment you reply anything.
+HELD_FILE = HERE / "wa_held.json"
+LAST_IN_FILE = HERE / "wa_last_in.json"
+_ping_sent = {"day": None}
+
+def wa_window_open():
+    last = load(LAST_IN_FILE, {}).get("ts", 0)
+    return time.time() - last < 23 * 3600  # 1h safety margin
+
+def wa_ping_template():
+    today = dt.datetime.now(IST).date()
+    if _ping_sent["day"] == today: return
+    _ping_sent["day"] = today
+    requests.post(f"{GRAPH}/{E('WHATSAPP_PHONE_ID')}/messages", headers=wa_headers(), json={
+        "messaging_product": "whatsapp", "to": E("WHATSAPP_TO"), "type": "template",
+        "template": {"name": E("WA_TEMPLATE_NAME", "daily_samples_ready"),
+                     "language": {"code": E("WA_TEMPLATE_LANG", "en")}}})
+
+def wa_user_replied():
+    save(LAST_IN_FILE, {"ts": time.time()})
+    with lock:
+        held = load(HELD_FILE, []); save(HELD_FILE, [])
+    for qid, cap, path in held:
         wa_send_image_with_buttons(qid, cap, path)
 
 def tg_text(msg):
@@ -203,7 +236,7 @@ def wa_send_image_with_buttons(qid, cap, path):
                             {"type": "reply", "reply": {"id": f"no:{qid}", "title": "Reject"}}]}}})
 
 def wa_text(msg):
-    if E("WHATSAPP_TOKEN"):
+    if E("WHATSAPP_TOKEN") and wa_window_open():
         requests.post(f"{GRAPH}/{E('WHATSAPP_PHONE_ID')}/messages", headers=wa_headers(), json={
             "messaging_product": "whatsapp", "to": E("WHATSAPP_TO"), "type": "text", "text": {"body": msg}})
 
@@ -310,7 +343,10 @@ def wa_incoming():
         for ch in entry.get("changes", []):
             for m in ch.get("value", {}).get("messages", []):
                 if m.get("from") != E("WHATSAPP_TO"): continue  # only you can approve
-                if m.get("type") == "interactive":
+                wa_user_replied()  # opens the 24h window + delivers any waiting previews
+                if m.get("type") == "button":  # tap on the template's quick-reply button
+                    pass
+                elif m.get("type") == "interactive":
                     threading.Thread(target=handle_decision,
                                      args=(m["interactive"]["button_reply"]["id"], "WhatsApp")).start()
                 elif m.get("type") == "text":
@@ -319,6 +355,10 @@ def wa_incoming():
                         threading.Thread(target=add_to_queue, args=(t[6:].strip(), "Your exact text (WhatsApp)")).start()
                     elif t.upper().startswith("QUOTE "):
                         threading.Thread(target=from_hinglish, args=(t[6:].strip(), "WhatsApp")).start()
+                    elif t.strip().upper() in ("YES", "HI", "OK", "SHOW"):
+                        pass  # just a reply to open the window; previews already sent above
+                    elif t.strip().upper() == "RUN":
+                        threading.Thread(target=daily_run).start()
                     else:  # any other message = an idea in Hinglish
                         threading.Thread(target=from_hinglish, args=(t.strip(), "WhatsApp")).start()
     return "ok"

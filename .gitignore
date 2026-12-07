@@ -3,3 +3,5 @@ queue.json
 seen_videos.json
 out/
 __pycache__/
+wa_held.json
+wa_last_in.json

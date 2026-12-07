@@ -431,6 +431,37 @@ def wa_incoming():
                         threading.Thread(target=from_hinglish, args=(t.strip(), "WhatsApp")).start()
     return "ok"
 
+# ---------------------------------------------------------------- status page (http://localhost:2115)
+STARTED = dt.datetime.now(IST)
+
+@app.get("/")
+def status_page():
+    q = load(QUEUE_FILE, {})
+    today = dt.datetime.now(IST).date().isoformat()
+    count = lambda st: sum(1 for x in q.values() if x.get("status") == st)
+    ok = lambda k: "✅ set" if E(k) else "❌ missing"
+    rows = {
+        "Agent": "🟢 RUNNING",
+        "Running since": STARTED.strftime("%d %b %Y, %I:%M %p"),
+        "Daily samples at": E("DAILY_TIME_IST", "08:30") + f" IST  ({E('QUOTES_PER_DAY', '10')} samples, max {E('DAILY_POST_LIMIT', '2')} posts/day)",
+        "Posted today": sum(1 for x in q.values() if x.get("posted_on") == today),
+        "Waiting for you": count("pending"),
+        "Posted (all time)": count("posted"),
+        "Rejected / changed": f"{count('rejected')} / {count('changed')}",
+        "Quote bank left": len([1 for l in ("english", "hindi") for x in json.loads(BANK_FILE.read_text()).get(l, [])
+                                if x not in set(load(BANK_USED, []))]),
+        "Telegram": ok("TELEGRAM_BOT_TOKEN") + " / chat ID " + ok("TELEGRAM_CHAT_ID"),
+        "Instagram": ok("IG_ACCESS_TOKEN") + " / user ID " + ok("IG_USER_ID"),
+        "AI (Gemini / Claude)": ok("GEMINI_API_KEY") + " / " + ok("ANTHROPIC_API_KEY"),
+        "YouTube": ok("YOUTUBE_API_KEY"),
+        "Image host": "imgbb" if E("IMGBB_API_KEY") else "catbox (no key)",
+    }
+    trs = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in rows.items())
+    return (f"<html><head><meta charset='utf-8'><meta http-equiv='refresh' content='30'><title>DSR Agent</title>"
+            f"<style>body{{font-family:sans-serif;background:#111;color:#eee;padding:30px}}td{{padding:8px 16px;border-bottom:1px solid #333}}</style>"
+            f"</head><body><h2>DSR Quotes Agent</h2><table>{trs}</table>"
+            f"<p style='color:#888'>Keys are never shown here. Page refreshes every 30 seconds.</p></body></html>")
+
 # ---------------------------------------------------------------- daily scheduler
 def scheduler():
     hh, mm = map(int, E("DAILY_TIME_IST", "09:00").split(":"))
@@ -444,8 +475,7 @@ def scheduler():
 if __name__ == "__main__":
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
-    print(dt.datetime.now(IST).strftime("%d %b %H:%M"), "DSR agent running.", flush=True)
-    if E("WHATSAPP_TOKEN"):  # web server only needed for WhatsApp
-        app.run(host="0.0.0.0", port=int(E("PORT", "8000")))
-    else:
-        while True: time.sleep(3600)
+    port = int(E("PORT", "2115"))
+    host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
+    print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)
+    app.run(host=host, port=port)

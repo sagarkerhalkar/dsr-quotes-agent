@@ -84,5 +84,5 @@ Start-ScheduledTask -TaskName $TaskName
 Start-Sleep -Seconds 8
 Say ""
 Say "DONE! The agent is running in the background and will start by itself after every restart." Green
-Say "Test it: send /help to your Telegram bot."
+Say "Test it: open http://localhost:2115 in Chrome, then send /help to your Telegram bot."
 Say "See what it's doing:  Get-Content `"$Here\agent.log`" -Tail 20"

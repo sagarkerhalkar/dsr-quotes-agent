@@ -116,7 +116,10 @@ def write_quotes(title, text, n=3):
 HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
 "{text}"
 
-Turn it into a short, punchy one-liner (max 25 words) in Digraj sir's voice, keeping the meaning.
+It may have spelling mistakes, grammar mistakes, broken English or mixed Hindi-English. First understand
+what they MEAN, then fix every spelling and grammar mistake, and turn it into a short, punchy one-liner
+(max 25 words) in Digraj sir's voice, keeping the meaning. The English must be grammatically perfect
+and the Hindi must be correct, natural Hindi in Devanagari (not word-by-word translation).
 Return ONLY JSON: {{"english": "...", "hindi": "... (pure Hindi in Devanagari script)"}}"""
 
 # ---- AI: Claude (paid) -> Gemini (free tier) -> none (quote bank only) ----
@@ -362,12 +365,20 @@ def telegram_loop():
                 msg = u.get("message", {})
                 if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
                 t = msg.get("text", "")
+                if msg.get("reply_to_message") and t and not t.startswith("/"):
+                    # you replied to a preview with your own words -> corrected new card(s)
+                    threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
+                    continue
                 if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
                 elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
                 elif t.startswith("/run"): threading.Thread(target=daily_run).start()
                 elif t.startswith("/change ") and has_ai(): add_to_queue(ai(CHANGE_PROMPT.format(old=t[8:].strip())).strip().strip('"'), "Changed by you")
+                elif t and not t.startswith("/"):  # any normal message = an idea
+                    threading.Thread(target=from_hinglish, args=(t.strip(), "Telegram")).start()
                 elif t.startswith("/start") or t.startswith("/help"):
-                    tg_text("/quote <idea in Hinglish> – I make English + Hindi versions\n"
+                    tg_text("✍️ Just type any idea in Hinglish (mistakes are fine) – I fix it and send English + Hindi cards\n"
+                            "↩️ Reply to any preview with your words – I make a corrected new card\n"
+                            "/quote <idea> – same as typing an idea\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except Exception as e:

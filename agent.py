@@ -58,8 +58,23 @@ def add_to_queue(text, source):
         q[qid] = {"text": text, "source": source, "image": str(path), "status": "pending",
                   "made_at": dt.datetime.now(IST).isoformat()}
         save(QUEUE_FILE, q)
+    attach_music(qid, text)
     send_preview(qid, text, path, source)
     return qid
+
+def attach_music(qid, text, avoid=None):
+    """Pick the song now, so you can see/hear it before approving."""
+    try:
+        if not music_on(): return None
+        m = pick_music(text, avoid=avoid)
+        if not m: return None
+        info = {"audio_id": str(m["audio_id"]), "title": m.get("title", "?"),
+                "artist": m.get("display_artist", ""), "preview": m.get("download_url") or ""}
+        with lock:
+            q = load(QUEUE_FILE, {}); q[qid]["music"] = info; save(QUEUE_FILE, q)
+        return info
+    except Exception as e:
+        print("music pick failed for", qid, _hide(e), flush=True); return None
 
 # ---------------------------------------------------------------- 1. YouTube content
 CHANNELS = json.loads((HERE / "channels.json").read_text(encoding="utf-8"))
@@ -395,11 +410,14 @@ def _daily_run():
 
 # ---------------------------------------------------------------- 3. Previews (Telegram + WhatsApp)
 def send_preview(qid, text, path, source):
-    cap = f"New post for approval\n\n\"{text}\"\n\nSource: {source}\nID: {qid}"
+    m = load(QUEUE_FILE, {}).get(qid, {}).get("music")
+    song = (f"\n🎵 Music: {m['title']} - {m['artist']}" + (f"\n▶️ Listen: {m['preview']}" if m.get("preview") else "")) if m else ""
+    cap = f"New post for approval\n\n\"{text}\"\n{song}\n\nSource: {source}\nID: {qid}"
     if E("TELEGRAM_BOT_TOKEN"):
         kb = {"inline_keyboard": [[{"text": "✅ Post", "callback_data": f"ok:{qid}"},
                                    {"text": "🔄 Change", "callback_data": f"re:{qid}"},
-                                   {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]}
+                                   {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]
+              + ([[{"text": "🎵 Change music", "callback_data": f"mu:{qid}"}]] if m else [])}
         try:
             with open(path, "rb") as f:
                 r = requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap[:1000],
@@ -458,6 +476,14 @@ def tg_text(msg):
         return True, "sent"
     except Exception as e:
         err = _hide(e); print("TELEGRAM MESSAGE FAILED:", err, flush=True); return False, err
+
+def resend_one(qid):
+    v = load(QUEUE_FILE, {}).get(qid)
+    if v and v.get("status") == "pending":
+        wa = os.environ.pop("WHATSAPP_TOKEN", None)
+        try: send_preview(qid, v["text"], v["image"], v.get("source", ""))
+        finally:
+            if wa is not None: os.environ["WHATSAPP_TOKEN"] = wa
 
 def resend_pending_to_telegram():
     n = 0
@@ -571,8 +597,12 @@ or comedy songs). Tracks:
 {menu}
 Reply with ONLY the number of the best track."""
 
-def pick_music(quote):
-    cands = music_candidates()
+_music_cache = {"t": 0, "list": []}
+
+def pick_music(quote, avoid=None):
+    if time.time() - _music_cache["t"] > 1800 or not _music_cache["list"]:
+        _music_cache.update(t=time.time(), list=music_candidates())
+    cands = [c for c in _music_cache["list"] if str(c["audio_id"]) != str(avoid)]
     used = load(MUSIC_USED, [])
     fresh = [c for c in cands if str(c["audio_id"]) not in used[-40:]] or cands
     if not fresh: return None
@@ -588,10 +618,10 @@ def pick_music(quote):
     save(MUSIC_USED, (used + [str(choice["audio_id"])])[-200:])
     return choice
 
-def post_reel(img_path, caption, quote):
+def post_reel(img_path, caption, quote, chosen=None):
     tok, ig, G = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), f"https://graph.facebook.com/{GV()}"
     vid = make_reel_video(img_path)
-    music = pick_music(quote)
+    music = chosen or pick_music(quote)
     if not music: raise RuntimeError("Instagram returned no music to choose from")
     data = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true",
             "access_token": tok,
@@ -616,7 +646,9 @@ def publish(item, caption):
     """Reel with music if the music token is set; otherwise (or if that fails) a normal photo post."""
     if music_on():
         try:
-            pid, m = post_reel(item["image"], caption, item["text"])
+            ch = item.get("music")
+            chosen = {"audio_id": ch["audio_id"], "title": ch["title"], "display_artist": ch["artist"]} if ch else None
+            pid, m = post_reel(item["image"], caption, item["text"], chosen)
             return pid, f"as a Reel with music 🎵 {m.get('title', '?')} - {m.get('display_artist', '')}"
         except Exception as e:
             err = _hide(e); print("REEL FAILED, posting as photo:", err, flush=True)
@@ -630,6 +662,11 @@ def handle_decision(data, who):
         item = q.get(qid)
         if not item or item["status"] != "pending":
             return notify(f"{qid}: already handled or not found.")
+        if action == "mu":
+            cur = (item.get("music") or {}).get("audio_id")
+            threading.Thread(target=lambda: (attach_music(qid, item["text"], avoid=cur),
+                                             resend_one(qid))).start()
+            return
         if action == "ok":
             today = dt.datetime.now(IST).date().isoformat()
             done = sum(1 for x in q.values() if x.get("posted_on") == today)
@@ -796,7 +833,10 @@ def portal():
                 f"<input type=hidden name=a value={act}:{qid}><button style='background:{color}'>{label}</button></form>")
     cards = "".join(
         f"<div class=card><img src='/img/{k}'><p>{escape(v['text'])}</p><small>{escape(v.get('source',''))}</small><br>"
-        f"{btn(k,'ok','✅ Post','#1a7f37')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
+        + (f"<p>🎵 <b>{escape(v['music']['title'])}</b> - {escape(v['music']['artist'])}</p>"
+           + (f"<audio controls preload=none src='{escape(v['music']['preview'])}' style='width:100%'></audio>" if v['music'].get('preview') else "")
+           + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else "")
+        + f"{btn(k,'ok','✅ Post','#1a7f37')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
         for k, v in pending) or "<p>No cards waiting. Make some below 👇</p>"
     done = "".join(f"<li>{escape(v['text'][:90])} <small>({v.get('posted_on','')})</small></li>" for k, v in posted)
     rows = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in _status_rows().items())
@@ -840,7 +880,8 @@ def portal_act():
     if not _check(): return "expired page, go back and refresh", 403
     data = request.form.get("a", "")
     threading.Thread(target=handle_decision, args=(data, "web portal")).start()
-    _flash["msg"] = {"ok": "Posting to Instagram… refresh in ~30 seconds.", "re": "Making a new version… refresh in a few seconds.",
+    _flash["msg"] = {"mu": "Picking a different song… refresh in a few seconds.",
+                     "ok": "Posting to Instagram… a Reel with music takes 1-3 minutes, then refresh.", "re": "Making a new version… refresh in a few seconds.",
                      "no": "Rejected."}.get(data.split(":")[0], "Done.")
     time.sleep(1.5); return redirect("/")
 

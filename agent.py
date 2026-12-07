@@ -132,6 +132,36 @@ Video: {title}
 Transcript:
 {text}"""
 
+ORIGINAL_PROMPT = """You write one-liners for the Instagram page @digrajsir.says (Digraj Singh Rajput, Next Toppers).
+These are real posts from the page. Match this voice, length and punch exactly:
+- You didn't come this far to only come this far.
+- Every "no" moves you closer to the right "yes."
+- Protect your peace like it's your rent.
+- Your phone is the most expensive thing you own, because it costs you hours.
+- You are not waiting for the right time. You are waiting for it to be easy. It won't be.
+- The most successful people live boring lives: same routine, same grind, same result, winning.
+- Imagine not going after everything you have ever dreamt about just because you got scared. Sounds stupid, doesn't it?
+
+Write {n} NEW, ORIGINAL one-liners from your own ideas. Mix two kinds:
+ - pure life-lesson / motivation lines like the examples above
+ - lines that use social science (history, Constitution/polity, geography, economics, sociology) as a metaphor
+About 1 in 4 should be in natural Hindi (Devanagari script); the rest in English.
+Rules: max 25 words, no hashtags, no emojis, no fake facts (only facts you are certain of), no living
+politicians, no religion/caste/political sides. Do NOT repeat or closely copy any of these recent lines:
+{avoid}
+
+Return ONLY a JSON list of {n} strings."""
+
+def recent_texts(k=60):
+    return [v["text"] for v in list(load(QUEUE_FILE, {}).values())[-k:]]
+
+def write_original(n):
+    avoid = "\n".join("- " + t for t in recent_texts()) or "(none yet)"
+    raw = ai(ORIGINAL_PROMPT.format(n=n, avoid=avoid), max_tokens=1500)
+    raw = raw[raw.find("["): raw.rfind("]") + 1]
+    seen = set(recent_texts(500))
+    return [str(x).strip() for x in json.loads(raw) if str(x).strip() and str(x).strip() not in seen][:n]
+
 def write_quotes(title, text, n=3):
     raw = ai(PROMPT.format(n=n, title=title, text=text or "(no transcript - use the title)"))
     raw = raw[raw.find("["): raw.rfind("]") + 1]
@@ -267,20 +297,30 @@ def _daily_run():
     made = 0
     notify(f"🌅 Good morning! Making {target} samples for today. "
             f"Tap ✅ on the best {post_limit()}, 🔄 to get a new version, ❌ to drop.")
-    if not has_ai() or not E("YOUTUBE_API_KEY"):
+    if not has_ai():
         for q in from_bank(target): add_to_queue(q, "Quote bank")
         return
-    progress("checking sir's YouTube channels")
-    videos = [v for v in latest_videos() if v["id"] not in seen][:3]  # newest 3 new videos at most
+    yt_target = round(target * float(E("YOUTUBE_SHARE", "0.4")))  # 40% from sir's videos, 60% AI's own ideas
+    videos = []
+    if E("YOUTUBE_API_KEY") and yt_target > 0:
+        progress("checking sir's YouTube channels")
+        videos = [v for v in latest_videos() if v["id"] not in seen][:2]  # newest 2 new videos at most
     for i, v in enumerate(videos, 1):
-        if made >= target: break
+        if made >= yt_target: break
         progress(f"video {i}/{len(videos)}: reading '{v['title'][:50]}'")
         text = transcript(v["id"])
         progress(f"video {i}/{len(videos)}: AI writing quotes")
-        for q in write_quotes(v["title"], text, n=min(4, target - made)):
+        for q in write_quotes(v["title"], text, n=min(3, yt_target - made)):
             add_to_queue(q, f"YouTube: {v['title']} (youtu.be/{v['id']})"); made += 1
         seen.append(v["id"])
     save(SEEN_FILE, seen)
+    if made < target:
+        progress(f"AI writing {target - made} original ideas")
+        try:
+            for q in write_original(target - made):
+                add_to_queue(q, "AI original idea"); made += 1
+        except Exception as e:
+            print("AI original ideas failed:", str(e)[:150], flush=True)
     progress("adding the rest from the quote bank")
     if made < target:  # not enough new videos: fill the rest from the quote bank
         for q in from_bank(target - made): add_to_queue(q, "Quote bank"); made += 1

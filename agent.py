@@ -112,6 +112,8 @@ def transcript(video_id, limit=20):
     return out["text"]
 
 # ---------------------------------------------------------------- 2. Claude writes the quotes
+ENGLISH_ONLY = E("ENGLISH_ONLY", "1") != "0"   # set ENGLISH_ONLY=0 to bring Hindi back
+
 VOICE = """You write for the Instagram page @digrajsir.says. Every line is said by Digraj Singh Rajput,
 CEO & Co-founder of Next Toppers and SPD Eduventures, who teaches and mentors lakhs of students.
 AUDIENCE: Indian students from Class 9 to college (boards, CUET, college exams, first jobs). Speak to them
@@ -131,8 +133,16 @@ STANDARD:
 - English: flawless grammar and punctuation, max 25 words.
 - Hindi: correct, natural, everyday Hindi in Devanagari with correct spelling, matras and nukta
   (e.g. ज़्यादा, वक़्त, फ़ोन), never word-by-word translation, max 25 words.
-Style anchors from the page: "You are not waiting for the right time. You are waiting for it to be easy.
-It won't be." / "Your phone is the most expensive thing you own, because it costs you hours."
+THE BAR: this page speaks for a founder and CEO who built a company from scratch. Every line must sound
+like earned wisdom said with quiet conviction - the kind of line that stops a student mid-scroll, gets
+saved, and is remembered a week later. Prefer a surprising twist, a sharp contrast or a reframe over
+plain advice. If a line could appear on any random quotes page, it is not good enough.
+Gold-standard examples (this level, never copy them):
+- "You are not waiting for the right time. You are waiting for it to be easy. It won't be."
+- "Your phone is the most expensive thing you own, because it costs you hours."
+- "Comparing your chapter 3 with someone else's chapter 20 is not fair to you."
+- "Asking a doubt takes ten seconds of courage. Not asking can cost you ten marks."
+- "College will not change you. Your habits in college will."
 """
 
 EDITOR_PROMPT = """You are the strict final editor for the Instagram page @digrajsir.says (Digraj Singh Rajput,
@@ -148,7 +158,7 @@ Return ONLY a JSON list of the approved, corrected lines (it may be shorter than
 Lines:
 {lines}"""
 
-def polish(lines, keep_all=False):
+def polish(lines, keep_all=False, best=None):
     """Second AI pass: fixes grammar/Hindi/facts and drops weak lines. If the AI is down, keep the lines.
     keep_all=True: only correct mistakes, never drop (for the user's own ideas)."""
     lines = [l for l in lines if l]
@@ -157,10 +167,15 @@ def polish(lines, keep_all=False):
     if keep_all:
         prompt = prompt.replace("3. REMOVE lines", "3. Do NOT remove any line; just improve lines").replace(
             "(it may be shorter than the input)", "(same number of lines, same order)")
+    elif best:
+        prompt = prompt.replace("Return ONLY a JSON list of the approved, corrected lines (it may be shorter than the input).",
+            f"4. Then RANK the approved lines: would a student stop scrolling, save it and remember it next week?\n"
+            f"Return ONLY a JSON list of the {best} BEST lines, best first (fewer if not enough are excellent).")
     try:
-        raw = ai(prompt, max_tokens=1500)
+        raw = ai(prompt, max_tokens=2500)
         raw = raw[raw.find("["): raw.rfind("]") + 1]
         out = [str(x).strip().strip('"') for x in json.loads(raw) if str(x).strip()]
+        if ENGLISH_ONLY: out = [x for x in out if not is_hindi(x)]
         if keep_all and len(out) != len(lines): return lines
         print(f"editor: kept {len(out)} of {len(lines)}", flush=True)
         return out
@@ -199,17 +214,17 @@ def recent_texts(k=60):
 
 def write_original(n):
     avoid = "\n".join("- " + t for t in recent_texts()) or "(none yet)"
-    hindi = E("HINDI_SHARE", "1 in 5")
-    raw = ai(ORIGINAL_PROMPT.format(voice=VOICE, n=n + 3, hindi=hindi, avoid=avoid), max_tokens=1800)
+    hindi = "none (English only)" if ENGLISH_ONLY else E("HINDI_SHARE", "1 in 5")
+    raw = ai(ORIGINAL_PROMPT.format(voice=VOICE, n=min(30, n * 3), hindi=hindi, avoid=avoid), max_tokens=3000)
     raw = raw[raw.find("["): raw.rfind("]") + 1]
     seen = set(recent_texts(500))
     lines = [str(x).strip() for x in json.loads(raw) if str(x).strip() and str(x).strip() not in seen]
-    return polish(lines)[:n]
+    return polish(lines, best=n)[:n]
 
 def write_quotes(title, text, n=3):
-    raw = ai(PROMPT.format(voice=VOICE, n=n + 2, title=title, text=text or "(no transcript - use the title)"))
+    raw = ai(PROMPT.format(voice=VOICE, n=n * 3, title=title, text=text or "(no transcript - use the title)"), max_tokens=2000)
     raw = raw[raw.find("["): raw.rfind("]") + 1]
-    return polish([str(x).strip() for x in json.loads(raw) if str(x).strip()])[:n]
+    return polish([str(x).strip() for x in json.loads(raw) if str(x).strip()], best=n)[:n]
 
 HINGLISH_PROMPT = """The user sent a rough idea for a @digrajsir.says post, often in Hinglish (Hindi + English mix):
 "{text}"
@@ -278,6 +293,7 @@ BANK_FILE, BANK_USED = HERE / "quotes_bank.json", HERE / "bank_used.json"
 def from_bank(n, lang=None):
     bank = json.loads(BANK_FILE.read_text(encoding="utf-8"))
     used = set(load(BANK_USED, []))
+    if lang is None and ENGLISH_ONLY: lang = "english"
     langs = [lang] if lang else ["english", "hindi"]
     pool = [q for l in langs for q in bank.get(l, []) if q not in used]
     if lang is None:  # mostly English, about 1 in 4 Hindi
@@ -307,7 +323,7 @@ def _from_hinglish(text, via):
     raw = ai(HINGLISH_PROMPT.format(text=text, voice=VOICE))
     out = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
     out["english"], out["hindi"] = (polish([out["english"], out["hindi"]], keep_all=True) + [out["english"], out["hindi"]])[:2]
-    lang = E("HINGLISH_OUTPUT", "both")  # both | english | hindi
+    lang = "english" if ENGLISH_ONLY else E("HINGLISH_OUTPUT", "both")  # both | english | hindi
     if lang in ("both", "english"): add_to_queue(out["english"], f"Your idea ({via}) - English")
     if lang in ("both", "hindi"):   add_to_queue(out["hindi"],   f"Your idea ({via}) - Hindi")
 
@@ -512,6 +528,99 @@ def post_to_instagram(path, caption):
     if "id" not in p: raise RuntimeError(p)
     return p["id"]
 
+# ---------------------------------------------------------------- Reels with music
+# Instagram only allows music on Reels, and only with a "Facebook Login" token (IG_MUSIC_TOKEN).
+# The card becomes an 8-second Reel (the still card + a track from Instagram's music library).
+MUSIC_USED = HERE / "music_used.json"
+GV = lambda: E("GRAPH_VERSION", "v25.0")
+
+def music_on():
+    return bool(E("IG_MUSIC_TOKEN"))
+
+def make_reel_video(img_path):
+    import subprocess, imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    out = Path(img_path).with_suffix(".mp4")
+    cmd = [ff, "-y", "-loop", "1", "-i", str(img_path), "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+           "-t", E("REEL_SECONDS", "8"), "-vf", "scale=1080:1350,pad=1080:1920:0:285:black,format=yuv420p",
+           "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+           "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out)]
+    flags = 0x08000000 if os.name == "nt" else 0   # no pop-up window on Windows
+    subprocess.run(cmd, check=True, capture_output=True, timeout=180, creationflags=flags)
+    return out
+
+def music_candidates():
+    tok, ig, found = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), {}
+    queries = [x.strip() for x in E("MUSIC_SEARCH", "motivational,inspiring piano,cinematic,emotional,uplifting").split(",")]
+    for qy in queries + [""]:                      # "" = Instagram's trending music
+        params = {"audio_type": "music", "user_id": ig, "access_token": tok}
+        if qy: params["search_query"] = qy
+        r = requests.get(f"https://graph.facebook.com/{GV()}/ig_audio", params=params).json()
+        if "error" in r: raise RuntimeError(r["error"].get("message", r))
+        for a in r.get("audio", r.get("data", [])):
+            if a.get("audio_id"): found.setdefault(str(a["audio_id"]), {**a, "_query": qy or "trending"})
+        if len(found) >= 30: break
+    return list(found.values())
+
+MUSIC_PICK_PROMPT = """Pick the best background music for this Instagram quote post for students.
+Quote: "{quote}"
+Choose the track whose mood fits best (calm, inspiring, emotional or cinematic; avoid party, romantic
+or comedy songs). Tracks:
+{menu}
+Reply with ONLY the number of the best track."""
+
+def pick_music(quote):
+    cands = music_candidates()
+    used = load(MUSIC_USED, [])
+    fresh = [c for c in cands if str(c["audio_id"]) not in used[-40:]] or cands
+    if not fresh: return None
+    choice = fresh[0]
+    if has_ai() and len(fresh) > 1:
+        menu = "\n".join(f"{i}. {c.get('title','?')} - {c.get('display_artist','')} (found via: {c['_query']})"
+                         for i, c in enumerate(fresh[:20], 1))
+        try:
+            num = int("".join(ch for ch in ai(MUSIC_PICK_PROMPT.format(quote=quote, menu=menu))[:4] if ch.isdigit()))
+            choice = fresh[:20][num - 1]
+        except Exception as e:
+            print("music pick by AI failed, using first:", str(e)[:100], flush=True)
+    save(MUSIC_USED, (used + [str(choice["audio_id"])])[-200:])
+    return choice
+
+def post_reel(img_path, caption, quote):
+    tok, ig, G = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), f"https://graph.facebook.com/{GV()}"
+    vid = make_reel_video(img_path)
+    music = pick_music(quote)
+    if not music: raise RuntimeError("Instagram returned no music to choose from")
+    data = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true",
+            "access_token": tok,
+            "audio_configuration": json.dumps({"audio_id": str(music["audio_id"]), "audio_volume": 100, "video_volume": 1})}
+    c = requests.post(f"{G}/{ig}/media", data=data).json()
+    if "id" not in c: raise RuntimeError(c.get("error", {}).get("message", c))
+    up_url = c.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{GV()}/{c['id']}"
+    with open(vid, "rb") as f:
+        u = requests.post(up_url, headers={"Authorization": f"OAuth {tok}", "offset": "0",
+                                           "file_size": str(vid.stat().st_size)}, data=f, timeout=300)
+    if u.status_code >= 400: raise RuntimeError(f"video upload failed: {u.text[:200]}")
+    for _ in range(60):  # wait up to ~5 minutes for Instagram to process the video
+        st = requests.get(f"{G}/{c['id']}", params={"fields": "status_code,status", "access_token": tok}).json()
+        if st.get("status_code") == "FINISHED": break
+        if st.get("status_code") == "ERROR": raise RuntimeError(f"Instagram could not process the video: {st.get('status')}")
+        time.sleep(5)
+    p = requests.post(f"{G}/{ig}/media_publish", data={"creation_id": c["id"], "access_token": tok}).json()
+    if "id" not in p: raise RuntimeError(p.get("error", {}).get("message", p))
+    return p["id"], music
+
+def publish(item, caption):
+    """Reel with music if the music token is set; otherwise (or if that fails) a normal photo post."""
+    if music_on():
+        try:
+            pid, m = post_reel(item["image"], caption, item["text"])
+            return pid, f"as a Reel with music 🎵 {m.get('title', '?')} - {m.get('display_artist', '')}"
+        except Exception as e:
+            err = _hide(e); print("REEL FAILED, posting as photo:", err, flush=True)
+            notify(f"⚠️ Music Reel failed ({err[:150]}). Posting as a photo instead.")
+    return post_to_instagram(item["image"], caption), "as a photo"
+
 def handle_decision(data, who):
     action, qid = data.split(":", 1)
     with lock:
@@ -547,11 +656,11 @@ def handle_decision(data, who):
         return
     try:
         caption = item["text"] + "\n\n" + E("IG_CAPTION_SUFFIX", "")
-        pid = post_to_instagram(item["image"], caption.strip())
+        pid, how = publish(item, caption.strip())
         with lock:
             q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid
             q[qid]["posted_on"] = dt.datetime.now(IST).date().isoformat(); save(QUEUE_FILE, q)
-        notify(f"✅ Posted to Instagram ({who}): \"{item['text']}\"")
+        notify(f"✅ Posted to Instagram {how} ({who}): \"{item['text']}\"")
     except Exception as e:
         with lock:
             q = load(QUEUE_FILE, {}); q[qid]["status"] = "pending"; save(QUEUE_FILE, q)
@@ -671,7 +780,7 @@ def _status_rows():
         "Daily samples": f"{E('QUOTES_PER_DAY', '10')} at {E('DAILY_TIME_IST', '08:30')} IST",
         "Quote bank left": sum(1 for l in ("english", "hindi") for x in bank.get(l, []) if x not in used),
         "Keys": f"Telegram {ok('TELEGRAM_BOT_TOKEN')} · Instagram {ok('IG_ACCESS_TOKEN')} · "
-                f"AI {ok('GEMINI_API_KEY')} · YouTube {ok('YOUTUBE_API_KEY')}",
+                f"AI {ok('GEMINI_API_KEY')} · YouTube {ok('YOUTUBE_API_KEY')} · Music {ok('IG_MUSIC_TOKEN')}",
     }
 
 @app.get("/")
@@ -829,6 +938,12 @@ def cli_check():
     def t_image():
         p = OUT / "_test.jpg"; render("Test image - not posted", p)
         return "uploaded test image: " + public_url(p)
+    def t_music():
+        if not music_on(): raise RuntimeError("no IG_MUSIC_TOKEN yet (posts go out as photos without music)")
+        import imageio_ffmpeg; imageio_ffmpeg.get_ffmpeg_exe()
+        c = music_candidates()
+        if not c: raise RuntimeError("Instagram returned no music")
+        return f"{len(c)} tracks available, e.g. {c[0].get('title','?')} - {c[0].get('display_artist','')}"
     def t_status():
         r = requests.get(f"http://127.0.0.1:{E('PORT', '2115')}/", timeout=5)
         if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code} - see agent.log")
@@ -836,7 +951,7 @@ def cli_check():
 
     print("\nDSR Quotes Agent - connection test\n" + "-" * 40)
     for name, fn in [("Telegram", t_telegram), ("Instagram", t_instagram), ("AI", t_ai),
-                     ("YouTube", t_youtube), ("Image upload", t_image), ("Background agent", t_status)]:
+                     ("YouTube", t_youtube), ("Image upload", t_image), ("Music", t_music), ("Background agent", t_status)]:
         test(name, fn)
     bad = [r for r in results if r[0] == "FAIL"]
     print("-" * 40 + ("\nALL GOOD!" if not bad else f"\n{len(bad)} problem(s) above - send them to Claude (keys are hidden)."))

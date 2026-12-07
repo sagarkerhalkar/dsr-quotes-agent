@@ -9,3 +9,5 @@ bank_used.json
 agent.log
 run_agent.bat
 settings.json
+music_used.json
+out/*.mp4

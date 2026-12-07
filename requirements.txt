@@ -3,3 +3,4 @@ pillow
 flask
 python-dotenv
 youtube-transcript-api
+imageio-ffmpeg

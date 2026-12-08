@@ -742,7 +742,11 @@ MUSIC_GOOD_WORDS = ["piano", "inspir", "motivat", "hope", "rise", "dream", "jour
                     "emotional", "uplift", "ambient", "calm", "strings", "orchestra", "believe", "light",
                     "horizon", "dawn", "sunrise", "focus", "soul", "memories", "reflection", "heart",
                     "story", "legacy", "pursuit", "triumph", "courage", "peace", "still", "path"]
-MUSIC_BAD_WORDS = ["dance", "party", "club", "dj", "remix", "bass", "drop", "phonk", "trap", "twerk",
+MUSIC_INSTRUMENT_WORDS = ["instrumental", "piano", "orchestra", "orchestral", "strings", "violin", "cello",
+                          "cinematic", "score", "soundtrack", "ambient", "acoustic", "symphony", "keys",
+                          "guitar", "flute", "epic", "inspirational", "motivational"]
+MUSIC_BAD_WORDS = ["live", "concert", "tour", "mix", "feat", "ft.", "vocal", "lyrics", "edit", "anthem",
+                   "dance", "party", "club", "dj", "remix", "bass", "drop", "phonk", "trap", "twerk",
                    "knockout", "funk", "disco", "reggaeton", "edm", "rave", "booty", "sexy", "kiss",
                    "love you", "baby", "girl", "boy", "drunk", "shots", "night out", "hip hop", "rap",
                    "banger", "wild", "crazy", "boom", "beat drop", "techno", "house", "salsa", "bhangra"]
@@ -754,15 +758,25 @@ def music_score(a):
     if str(a.get("audio_id")) in block: return -100
     liked_artists = {x.get("artist", "").lower() for x in p.get("liked", [])} | {v.get("artist", "").lower() for v in fav.values()}
     bonus = 6 if a.get("display_artist", "").lower() in liked_artists - {""} else 0
-    return 3 * sum(w in t for w in MUSIC_GOOD_WORDS) + 2 * a.get("_hits", 1) + bonus
+    verdict = load(MUSIC_JUDGED, {}).get(str(a.get("audio_id")))
+    if verdict is False: return -100                     # the AI music judge said: not a motivating instrumental
+    return (3 * sum(w in t for w in MUSIC_GOOD_WORDS) + 5 * sum(w in t for w in MUSIC_INSTRUMENT_WORDS)
+            + 2 * a.get("_hits", 1) + bonus + (8 if verdict else 0))
 
 def music_candidates():
     tok, ig, found = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), {}
     old = "motivational,inspiring piano,cinematic,emotional,uplifting"
     if E("MUSIC_SEARCH", "") == old: os.environ.pop("MUSIC_SEARCH")   # old setting picked dance songs
     queries = [x.strip() for x in E("MUSIC_SEARCH",
-               "motivational piano,inspirational,emotional piano,cinematic piano,hopeful,uplifting piano,"
-               "epic cinematic,ambient piano,motivational,inspiring strings").split(",") if x.strip()]
+               "motivational instrumental,inspirational piano instrumental,cinematic instrumental,"
+               "emotional piano,epic orchestral,inspiring strings,uplifting orchestral,motivational piano,"
+               "soundtrack instrumental,acoustic instrumental").split(",") if x.strip()]
+    old2 = ("motivational piano,inspirational,emotional piano,cinematic piano,hopeful,uplifting piano,"
+            "epic cinematic,ambient piano,motivational,inspiring strings")
+    if E("MUSIC_SEARCH", "") == old2: queries = [x.strip() for x in (
+        "motivational instrumental,inspirational piano instrumental,cinematic instrumental,emotional piano,"
+        "epic orchestral,inspiring strings,uplifting orchestral,motivational piano,soundtrack instrumental,"
+        "acoustic instrumental").split(",")]
     for qy in queries:                                 # no "trending" list: that is mostly dance music
         r = requests.get(f"https://graph.facebook.com/{GV()}/ig_audio", params={
             "audio_type": "music", "user_id": ig, "access_token": tok, "search_query": qy}).json()
@@ -772,13 +786,44 @@ def music_candidates():
             k = str(a["audio_id"])
             if k in found: found[k]["_hits"] += 1          # found by several calm searches = better fit
             else: found[k] = {**a, "_query": qy, "_hits": 1}
+    judge_music(list(found.values()))
     good = [a for a in found.values() if music_score(a) > 0]
     return sorted(good, key=music_score, reverse=True)
 
+MUSIC_JUDGED = HERE / "music_judged.json"   # {audio_id: true (approved) / false (rejected)}
+
+MUSIC_JUDGE_PROMPT = """You are the music supervisor for a serious motivational Instagram page for students
+(founder & CEO quotes). Approve ONLY tracks that are very likely INSTRUMENTAL and MOTIVATING:
+piano, strings, orchestral, cinematic film-score style, soft acoustic, inspiring ambient.
+REJECT anything that is likely: DJ / EDM / dance / club / remix / trap / phonk / bass, a live or concert
+recording, pop or rap songs with vocals, romantic or party songs, comedy, childish or cartoon-like,
+jingles, or anything you are unsure about. When in doubt, reject.
+Tracks:
+{menu}
+Reply ONLY with a JSON list of the numbers you APPROVE, e.g. [2, 5, 9]. Reply [] if none."""
+
+def judge_music(tracks):
+    """AI music judge: approves only motivating instrumentals. Each song is judged once and remembered."""
+    if not has_ai(): return
+    judged = load(MUSIC_JUDGED, {})
+    new = [a for a in tracks if str(a["audio_id"]) not in judged]
+    for i in range(0, len(new), 30):
+        batch = new[i:i + 30]
+        menu = "\n".join(f"{n}. {a.get('title','?')} - {a.get('display_artist','')}" for n, a in enumerate(batch, 1))
+        try:
+            raw = ai(MUSIC_JUDGE_PROMPT.format(menu=menu), max_tokens=400, strong=True)
+            ok = {int(x) for x in json.loads(raw[raw.find("["): raw.rfind("]") + 1] or "[]") if str(x).isdigit()}
+        except Exception as e:
+            print("music judge failed (will try again later):", str(e)[:120], flush=True); return
+        for n, a in enumerate(batch, 1):
+            judged[str(a["audio_id"])] = n in ok
+        print(f"music judge: approved {len(ok)} of {len(batch)} songs", flush=True)
+    save(MUSIC_JUDGED, judged)
+
 MUSIC_PICK_PROMPT = """Pick the best background music for this Instagram quote post for students.
 Quote: "{quote}"
-This is a serious, motivational page for students. The music must feel calm, inspiring, emotional or
-cinematic - like a soft piano or strings background. NEVER choose dance, party, club, romantic, rap,
+This is a serious, motivational page for students. The music must be a MOTIVATING INSTRUMENTAL - piano,
+strings, orchestral or cinematic film-score style. NEVER choose DJ, EDM, concert/live, vocal pop, dance, party, club, romantic, rap,
 comedy or high-energy beat songs. Tracks:
 {menu}
 Reply with ONLY the number of the best track. If none of them is calm and motivational, reply 0."""
@@ -813,7 +858,7 @@ def music_prefs():
 
 def pick_music(quote, avoid=None):
     fav, block, _ = music_prefs()
-    if not fav and E("MUSIC_AUTO", "0") != "1":
+    if not fav and E("MUSIC_AUTO", "1") != "1":
         return None   # you haven't starred any songs yet: don't guess (set MUSIC_AUTO=1 to let it guess)
     if time.time() - _music_cache["t"] > 1800 or not _music_cache["list"]:
         _music_cache.update(t=time.time(), list=music_candidates())
@@ -826,6 +871,13 @@ def pick_music(quote, avoid=None):
         return {"audio_id": pick, "title": fav[pick].get("title", "?"), "display_artist": fav[pick].get("artist", ""),
                 "download_url": fav[pick].get("preview", "")}
     cands = [c for c in _music_cache["list"] if str(c["audio_id"]) != str(avoid) and str(c["audio_id"]) not in block]
+    judged = load(MUSIC_JUDGED, {})
+    approved = [c for c in cands if judged.get(str(c["audio_id"])) is True]
+    if approved:
+        cands = approved
+    else:   # AI judge not available: only songs whose name clearly says instrumental/piano/orchestra...
+        cands = [c for c in cands if any(w in f"{c.get('title','')} {c.get('display_artist','')}".lower()
+                                         for w in MUSIC_INSTRUMENT_WORDS)]
     used = load(MUSIC_USED, [])
     fresh = [c for c in cands if str(c["audio_id"]) not in used[-40:]] or cands
     if not fresh: return None
@@ -909,7 +961,7 @@ def handle_decision(data, who):
             threading.Thread(target=lambda: (attach_music(qid, item["text"], avoid=cur),
                                              resend_one(qid))).start()
             return
-        if action == "ok" and music_on() and not music_prefs()[0] and E("MUSIC_AUTO", "0") != "1":
+        if action == "ok" and music_on() and not music_prefs()[0] and E("MUSIC_AUTO", "1") != "1":
             return notify("🎵 Choose your music first: open the 🎵 music library in the portal (or send /song piano), "
                           "tap ⭐ on songs you like, then tap ✅ Post again. The card is still waiting.")
         if action == "ok":

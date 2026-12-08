@@ -66,10 +66,12 @@ def add_to_queue(text, source):
     send_preview(qid, text, path, source)
     return qid
 
+_music_down = {"until": 0}
+
 def attach_music(qid, text, avoid=None):
     """Pick the song now, so you can see/hear it before approving."""
     try:
-        if not music_on(): return None
+        if not music_on() or time.time() < _music_down["until"]: return None
         m = pick_music(text, avoid=avoid)
         if not m: return None
         info = {"audio_id": str(m["audio_id"]), "title": m.get("title", "?"),
@@ -78,7 +80,13 @@ def attach_music(qid, text, avoid=None):
             q = load(QUEUE_FILE, {}); q[qid]["music"] = info; save(QUEUE_FILE, q)
         return info
     except Exception as e:
-        print("music pick failed for", qid, _hide(e), flush=True); return None
+        err = _hide(e)
+        if "access token" in err.lower() or "session has expired" in err.lower():
+            if time.time() > _music_down["until"]:
+                notify("⚠️ Music token has expired - cards are made WITHOUT music. Make a new 60-day token "
+                       "(Graph API Explorer → Generate → ⓘ → Access Token Tool → Extend).")
+            _music_down["until"] = time.time() + 600
+        print("music pick failed for", qid, err, flush=True); return None
 
 # ---------------------------------------------------------------- 1. YouTube content
 CHANNELS = json.loads((HERE / "channels.json").read_text(encoding="utf-8"))
@@ -661,6 +669,38 @@ GV = lambda: E("GRAPH_VERSION", "v25.0")
 def music_on():
     return bool(E("IG_MUSIC_TOKEN"))
 
+def music_token_info():
+    """When does the music token expire? Returns (ok, days_left or None, message)."""
+    tok = E("IG_MUSIC_TOKEN")
+    if not tok: return False, None, "no IG_MUSIC_TOKEN"
+    r = requests.get(f"https://graph.facebook.com/{GV()}/debug_token",
+                     params={"input_token": tok, "access_token": tok}).json()
+    d = r.get("data", {})
+    if "error" in r or not d.get("is_valid", False):
+        msg = (d.get("error", {}) or r.get("error", {})).get("message", "token not valid")
+        return False, 0, msg
+    exp = d.get("expires_at") or d.get("data_access_expires_at") or 0
+    if not exp: return True, None, "never expires"
+    days = (exp - time.time()) / 86400
+    when = dt.datetime.fromtimestamp(exp, IST).strftime("%d %b %Y, %I:%M %p")
+    return True, days, f"valid until {when} ({days:.0f} days left)"
+
+def token_watch():
+    """Daily: warn on Telegram if the music token is expired or expires within 7 days."""
+    while True:
+        try:
+            if music_on():
+                ok, days, msg = music_token_info()
+                if not ok:
+                    notify("⚠️ Music token has EXPIRED - posts go out WITHOUT music. Make a new one: Graph API "
+                           "Explorer → Generate Access Token → ⓘ → Open in Access Token Tool → Extend Access Token.")
+                elif days is not None and days < 7:
+                    notify(f"⏰ Music token runs out in {days:.0f} days. Make a new 60-day one soon "
+                           "(Graph API Explorer → Generate → Extend).")
+        except Exception as e:
+            print("token check failed:", _hide(e), flush=True)
+        time.sleep(24 * 3600)
+
 def make_reel_video(img_path):
     import subprocess, imageio_ffmpeg
     ff = imageio_ffmpeg.get_ffmpeg_exe()
@@ -1212,10 +1252,14 @@ def cli_check():
         return "uploaded test image: " + public_url(p)
     def t_music():
         if not music_on(): raise RuntimeError("no IG_MUSIC_TOKEN yet (posts go out as photos without music)")
+        ok, days, msg = music_token_info()
+        if not ok: raise RuntimeError("music token: " + msg)
+        if days is not None and days < 2:
+            raise RuntimeError(f"music token is the SHORT one ({msg}) - click Extend Access Token and use the long one")
         import imageio_ffmpeg; imageio_ffmpeg.get_ffmpeg_exe()
         c = music_candidates()
         if not c: raise RuntimeError("Instagram returned no music")
-        return f"{len(c)} tracks available, e.g. {c[0].get('title','?')} - {c[0].get('display_artist','')}"
+        return f"{len(c)} calm tracks available; token {msg}"
     def t_status():
         r = requests.get(f"http://127.0.0.1:{E('PORT', '2115')}/", timeout=5)
         if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code} - see agent.log")
@@ -1233,6 +1277,12 @@ def cli_reeltest():
     print("\nMusic Reel test (nothing will be posted)\n" + "-" * 40, flush=True)
     if not music_on():
         return print("No IG_MUSIC_TOKEN in .env - posts go out as photos without music.")
+    try:
+        ok, days, msg = music_token_info(); print("  token:", msg, flush=True)
+        if not ok: return print("-" * 40 + "\nFAILED: the music token is not valid. Make a new 60-day one (Generate → Extend).")
+        if days is not None and days < 2: print("  WARNING: this is the SHORT token. Click 'Extend Access Token' and use the long one.", flush=True)
+    except Exception as e:
+        print("  token check failed:", _hide(e), flush=True)
     p = OUT / "_reeltest.jpg"; render("Music test - this is not posted.", p)
     try:
         post_reel(p, "test", "Music test", publish_it=False, step=lambda m: print("  " + m, flush=True))
@@ -1272,6 +1322,7 @@ if __name__ == "__main__":
         if bad: save(QUEUE_FILE, q); print(f"removed {bad} broken card(s)", flush=True)
     threading.Thread(target=lambda: (time.sleep(5), tg_text("🟢 DSR agent started on the computer. Send /help for the menu.")),
                      daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(20), token_watch()), daemon=True).start()
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
     print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)

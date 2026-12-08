@@ -329,10 +329,23 @@ def recent_texts(k=60):
     return [v["text"] for v in list(load(QUEUE_FILE, {}).values())[-k:]]
 
 def write_original(n):
-    avoid = "\n".join("- " + t for t in recent_texts()) or "(none yet)"
+    """Big orders (e.g. 100) are written 10 at a time: each batch writes 30 and keeps the best 10."""
+    if n > 10:
+        out = []
+        while len(out) < n:
+            try: progress(f"AI writing ideas {len(out) + 1}-{min(n, len(out) + 10)} of {n}")
+            except Exception: pass
+            got = [x for x in _write_original_batch(min(10, n - len(out)), extra_avoid=out) if x not in out]
+            if not got: break
+            out += got
+        return out[:n]
+    return _write_original_batch(n)
+
+def _write_original_batch(n, extra_avoid=()):
+    avoid = "\n".join("- " + t for t in list(recent_texts()) + list(extra_avoid)[-60:]) or "(none yet)"
     hindi = "none (English only)" if ENGLISH_ONLY else E("HINDI_SHARE", "1 in 5")
     raw = ai(ORIGINAL_PROMPT.format(voice=voice_now(), n=min(30, n * 3), hindi=hindi, avoid=avoid), max_tokens=3000)
-    seen = set(recent_texts(500))
+    seen = set(recent_texts(500)) | set(extra_avoid)
     lines = [t for t in parse_lines(raw) if t not in seen]
     return polish(lines, best=n)[:n]
 
@@ -462,7 +475,7 @@ def progress(step):
     PROGRESS["step"] = step; print("[samples]", step, flush=True)
 
 def daily_run(n=None):
-    if n: os.environ["_RUN_N"] = str(max(1, min(50, int(n))))
+    if n: os.environ["_RUN_N"] = str(max(1, min(100, int(n))))
     if PROGRESS["busy"]: return notify("⏳ Already making samples, please wait.")
     PROGRESS.update(busy=True, since=dt.datetime.now(IST)); progress("starting")
     try:
@@ -478,7 +491,7 @@ def daily_run(n=None):
 def _daily_run():
     """Makes QUOTES_PER_DAY samples (10-25). You approve the best ones; only
     DAILY_POST_LIMIT of them can go live each day."""
-    target = max(1, min(50, int(os.environ.pop("_RUN_N", "") or E("QUOTES_PER_DAY", "10"))))
+    target = max(1, min(100, int(os.environ.pop("_RUN_N", "") or E("QUOTES_PER_DAY", "10"))))
     seen = load(SEEN_FILE, [])
     made = 0
     notify(f"🌅 Good morning! Making {target} samples for today. "
@@ -529,9 +542,14 @@ def send_preview(qid, text, path, source):
               + [[{"text": "✍️ New caption", "callback_data": f"cp:{qid}"}]
                  + ([{"text": "🎵 Change music", "callback_data": f"mu:{qid}"}] if m else [])]}
         try:
-            with open(path, "rb") as f:
-                r = requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap[:1000],
-                                  "reply_markup": json.dumps(kb)}, files={"photo": f}).json()
+            for attempt in range(4):
+                with open(path, "rb") as f:
+                    r = requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap[:1000],
+                                      "reply_markup": json.dumps(kb)}, files={"photo": f}).json()
+                wait = (r.get("parameters") or {}).get("retry_after")
+                if r.get("ok") or not wait: break
+                time.sleep(int(wait) + 1)          # Telegram: too many messages, wait and retry
+            time.sleep(1.1)                         # max ~1 photo per second keeps Telegram happy
             if not r.get("ok"): raise RuntimeError(r.get("description", r))
             print("telegram: sent card", qid, flush=True)
             with lock:
@@ -1246,6 +1264,29 @@ def parse_day(t):
             return today + dt.timedelta(days=ahead), re.sub(r"(?<![a-z])" + w + r"(?![a-z])", " ", t)
     return None, t
 
+def is_approve_all(t):
+    t = " " + t.lower().strip() + " "
+    return len(t.split()) <= 7 and _has(t, "sab", "sabhi", "sare", "saare", "all", "sabko", "sabke") and \
+        _has(t, "approve", "approved", "ok", "okay", "schedule", "shedule", "sidule", "theek", "thik", "haan", "done")
+
+def approve_all(who="Telegram"):
+    """✅ every waiting card at once, in the order they were made."""
+    n = 0
+    with lock:
+        q = load(QUEUE_FILE, {})
+        base = time.time()
+        for k, v in sorted(q.items(), key=lambda kv: kv[1].get("made_at", "")):
+            if v.get("status") == "pending":
+                v["status"] = "scheduled"; v["sched_order"] = base + n * 0.001; n += 1
+                if v.get("caption"): remember_caption("liked", v["caption"])
+        save(QUEUE_FILE, q)
+    if not n: return notify("Koi waiting card nahi hai. Likho: 50 quote banao")
+    pl = plan()
+    last = pl[-1][1] if pl else "?"
+    notify(f"✅ {n} cards approve ho gaye ({who}). Roz {post_limit()} post jayengi - aakhri post: {last}.\n"
+           f"Kul schedule mein: {len(pl)} cards. Dekhne ke liye likho: schedule dikhao")
+    return n
+
 def understand(text):
     """Turns everyday Hinglish/English into an action. Returns (action, number) or (None, None).
     Long messages are treated as ideas, so an idea that contains "ok" or "plan" is never mistaken for a command."""
@@ -1277,7 +1318,8 @@ def understand(text):
         if daily: return "perday", n
         if today and words <= 4: return "today", n          # "aaj 4", "today 4"
         if tomorrow and words <= 4: return "tomorrow", n
-        if _has(t, "aur", "more", "banao", "bana", "generate", "naye", "new", "card", "cards"): return "more", n
+        if _has(t, "aur", "more", "banao", "bana", "generate", "naye", "new", "card", "cards", "quote", "quotes",
+                "qute", "thought", "thoughts", "chahiye", "chaiye", "bana do", "banado", "make", "want", "post", "posts"): return "more", n
     if words > 6: return None, None          # longer text = an idea for a new card
     # --- card actions (used when you reply to a card)
     if _has(t, "caption", "capshan", "captn", "capchon", "kapshan", "captun"): return "cp", None
@@ -1297,7 +1339,8 @@ HELP_TEXT = ("Just write normally 🙂\n\n"
              "📅 aaj 4 post · roz 2 post · kal 3 post\n"
              "📅 parso 3 post · monday 2 post · 15 dec 4 post · agle 5 din 3 post\n"
              "🛑 kal post nahi · sunday post nahi  (day off)\n"
-             "➕ 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
+             "➕ 100 quote banao · 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
+             "✅ sab approve kar do  (all waiting cards go into the schedule)\n"
              "✍️ Any idea in Hinglish → I make a card\n\n"
              "↩️ REPLY to a card with:\n"
              "ok / approve · abhi post karo · caption change karo · gaana badlo · quote badlo · hatao\n"
@@ -1331,7 +1374,7 @@ def do_setting(action, n):
         st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(n); save(SETTINGS_FILE, st)
         return tg_text(f"👍 Ab roz {n} post jayengi (pehli {E('POST_TIME','08:00')} baje).")
     if action == "more":
-        n = max(1, min(50, n)); tg_text(f"👍 {n} naye cards bana raha hoon…")
+        n = max(1, min(100, n)); tg_text(f"👍 {n} naye cards bana raha hoon…")
         return threading.Thread(target=daily_run, args=(n,)).start()
     if action == "schedule":
         days = "\n".join(f"• {(today + dt.timedelta(days=i)).strftime('%a %d %b')}: {posts_for(today + dt.timedelta(days=i))} post"
@@ -1440,6 +1483,8 @@ def telegram_loop():
                     tg_text("Instagram links mujhe khulte nahi 🙏 (Instagram apps ko audio nahi deta).\n"
                             "Song ka NAAM bhejo (jaise: song Interstellar) ya audio FILE bhejo 📎 - main use add kar dunga.")
                     continue
+                if t and not t.startswith("/") and not msg.get("reply_to_message") and is_approve_all(t):
+                    threading.Thread(target=approve_all).start(); continue
                 if t and not t.startswith("/"):
                     act, n = understand(t)
                     if msg.get("reply_to_message"):
@@ -1484,7 +1529,7 @@ def telegram_loop():
                         tg_text(f"Today: {posts_for(dt.datetime.now(IST).date())} post(s). Change it like: /today 4")
                 elif t.startswith("/more"):
                     parts = t.split(); n = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 20
-                    tg_text(f"Making {max(1, min(50, n))} new cards…"); threading.Thread(target=daily_run, args=(n,)).start()
+                    tg_text(f"Making {max(1, min(100, n))} new cards…"); threading.Thread(target=daily_run, args=(n,)).start()
                 elif t.startswith("/schedule"):
                     pl = plan()
                     tg_text("📅 Schedule:\n" + "\n".join(f"• {w}: {load(QUEUE_FILE, {})[k]['text'][:60]}" for k, w in pl[:25])
@@ -1509,7 +1554,7 @@ def telegram_loop():
                             "/quote <idea> – same as typing an idea\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
                             "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n/cards – send me all waiting cards again\n"
-                            "/clear – delete all waiting cards\n/today 4 – posts for today only\n/more 20 – make 20 new cards\n/schedule – what posts when\n"
+                            "sab approve kar do – approve ALL waiting cards\n100 quote banao – make 100 cards\n/clear – delete all waiting cards\n/today 4 – posts for today only\n/more 20 – make 20 new cards\n/schedule – what posts when\n"
                             "/song Interstellar – find a song and ⭐ it\n/mysongs – your ⭐ songs\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except requests.exceptions.ReadTimeout:
@@ -1622,6 +1667,7 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 <table>{rows}</table>
 {(f"<p class=msg>⏳ Making samples… {escape(PROGRESS['step'])} (cards appear one by one, page refreshes every 10 s)</p>") if PROGRESS["busy"] else ""}
 <h3>Waiting for approval ({len(pending)})</h3>
+{form("approveall", f"<button style='background:#1a7f37' onclick=\"return confirm('Approve and schedule ALL {len(pending)} waiting cards?')\">✅ Approve all {len(pending)} waiting cards</button></form>") if pending else ""}
 {(f"<form id=clearform method=post action=/clear><input type=hidden name=t value={T}>"
   f"<button name=what value=selected style='background:#6e7681'>🗑 Delete selected</button> "
   f"<button name=what value=all style='background:#a40e26' onclick=\"return confirm('Delete ALL {len(pending)} waiting cards?')\">🗑 Clear all waiting cards</button>"
@@ -1643,7 +1689,7 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 {form("today", f"Today only: <input type=text name=n value='{posts_for(dt.datetime.now(IST).date())}' style='width:50px'> <button style='background:#555'>Save</button></form>")}
 <table>{sched_rows or "<tr><td>Nothing approved yet. Approve cards above with ✅.</td></tr>"}</table>
 <h3>➕ Generate more cards</h3>
-{form("more", "Make <input type=text name=n value='20' style='width:50px'> new cards (10-50) <button style='background:#8250df'>Generate</button></form>")}
+{form("more", "Make <input type=text name=n value='20' style='width:50px'> new cards (10-100) <button style='background:#8250df'>Generate</button></form>")}
 <h3>Recently posted</h3><ul>{done or "<li>Nothing yet</li>"}</ul>
 <p style=color:#777>Only works on this computer. Page refreshes every minute. Telegram buttons still work too.</p>
 <script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
@@ -1895,6 +1941,13 @@ def portal_caption():
     if c: remember_caption("liked", c)
     return redirect("/")
 
+@app.post("/approveall")
+def portal_approveall():
+    if not _check(): return "expired page, go back and refresh", 403
+    n = approve_all("web portal")
+    _flash["msg"] = f"✅ {n or 0} card(s) approved and scheduled - see 📅 below."
+    return redirect("/")
+
 @app.post("/perday")
 def portal_perday():
     if not _check(): return "expired page, go back and refresh", 403
@@ -1918,7 +1971,7 @@ def portal_more():
     n = request.form.get("n", "20")
     n = int(n) if n.isdigit() else 20
     threading.Thread(target=daily_run, args=(n,)).start()
-    _flash["msg"] = f"Making {max(1, min(50, n))} new cards… they appear one by one."; time.sleep(1.5); return redirect("/")
+    _flash["msg"] = f"Making {max(1, min(100, n))} new cards… they appear one by one."; time.sleep(1.5); return redirect("/")
 
 @app.post("/limit")
 def portal_limit():

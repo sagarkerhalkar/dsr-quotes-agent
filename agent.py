@@ -76,7 +76,8 @@ def attach_music(qid, text, avoid=None):
         m = pick_music(text, avoid=avoid)
         if not m: return None
         info = {"audio_id": str(m["audio_id"]), "title": m.get("title", "?"),
-                "artist": m.get("display_artist", ""), "preview": m.get("download_url") or ""}
+                "artist": m.get("display_artist", ""),
+                "preview": ("/mymusic/" + Path(m["local"]).name) if m.get("local") else (m.get("download_url") or "")}
         with lock:
             q = load(QUEUE_FILE, {}); q[qid]["music"] = info; save(QUEUE_FILE, q)
         return info
@@ -944,6 +945,7 @@ def remember_song(kind, m):
     fav, block, p = music_prefs()
     i = str(m.get("audio_id", ""))
     if not i: return
+    if i.startswith("file:"): return   # your own songs are never banned by "Change music"
     if kind == "disliked":
         fav.pop(i, None)
         if i not in block: block.append(i)
@@ -958,7 +960,38 @@ def music_prefs():
     p = load(MUSIC_PREFS, {})
     return p.setdefault("fav", {}), p.setdefault("block", []), p
 
+MY_MUSIC = HERE / "my_music"            # your own songs (sent on Telegram or uploaded in the portal)
+AUDIO_EXT = (".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac", ".mp4")
+
+def my_songs():
+    MY_MUSIC.mkdir(exist_ok=True)
+    block = set(music_prefs()[1])
+    return sorted([f for f in MY_MUSIC.iterdir() if f.suffix.lower() in AUDIO_EXT and f"file:{f.name}" not in block],
+                  key=lambda f: f.name.lower())
+
+def add_my_song(name, data):
+    MY_MUSIC.mkdir(exist_ok=True)
+    safe = "".join(ch if ch.isalnum() or ch in " ._-" else "_" for ch in name).strip() or "song.mp3"
+    if not safe.lower().endswith(AUDIO_EXT): safe += ".mp3"
+    (MY_MUSIC / safe).write_bytes(data)
+    return safe
+
+def pick_my_song(avoid=None):
+    """Your own songs first: least recently used, never the one you just changed away from."""
+    songs = my_songs()
+    if not songs: return None
+    used = load(MUSIC_USED, [])
+    ids = [f"file:{f.name}" for f in songs]
+    choice = sorted([i for i in ids if i != str(avoid)] or ids,
+                    key=lambda i: (used[::-1].index(i) * -1) if i in used else -10**9)[0]
+    save(MUSIC_USED, (used + [choice])[-200:])
+    name = choice[5:]
+    return {"audio_id": choice, "title": Path(name).stem, "display_artist": "My music",
+            "local": str(MY_MUSIC / name)}
+
 def pick_music(quote, avoid=None):
+    mine = pick_my_song(avoid)
+    if mine: return mine   # you gave your own songs: use ONLY those
     fav, block, _ = music_prefs()
     if not fav and E("MUSIC_AUTO", "1") != "1":
         return None   # you haven't starred any songs yet: don't guess (set MUSIC_AUTO=1 to let it guess)
@@ -1000,6 +1033,10 @@ def pick_music(quote, avoid=None):
 
 def song_file(music):
     """Download the chosen song. Instagram's links expire, so if the saved one fails, fetch a fresh one."""
+    if music.get("local") or str(music.get("audio_id", "")).startswith("file:"):
+        f = Path(music.get("local") or MY_MUSIC / str(music["audio_id"])[5:])
+        if f.exists(): return f
+        raise RuntimeError(f"your song file is missing: {f.name}")
     out = OUT / f"song_{music['audio_id']}.m4a"
     if out.exists() and out.stat().st_size > 20000: return out
     urls = [music.get("download_url") or music.get("preview") or ""]
@@ -1064,6 +1101,8 @@ def publish(item, caption):
             if ch and fav and str(ch.get("audio_id")) not in fav: ch = None   # use one of YOUR ⭐ songs instead
             chosen = {"audio_id": ch["audio_id"], "title": ch["title"], "display_artist": ch["artist"],
                       "download_url": ch.get("preview", "")} if ch else None
+            if chosen and str(chosen["audio_id"]).startswith("file:"):
+                chosen["local"] = str(MY_MUSIC / chosen["audio_id"][5:]); chosen["download_url"] = ""
             pid, m = post_reel(item["image"], caption, item["text"], chosen)
             return pid, f"as a Reel with music 🎵 {m.get('title', '?')} - {m.get('display_artist', '')}"
         except Exception as e:
@@ -1270,6 +1309,21 @@ def caption_reply(qid, text):
     remember_caption("liked", new)
     resend_one(qid)
 
+def receive_song(f):
+    """You sent an audio file on Telegram: save it to My music."""
+    try:
+        size = int(f.get("file_size", 0))
+        if size > 20 * 1024 * 1024: return tg_text("Yeh file 20 MB se badi hai - Telegram bots itni badi file nahi le sakte.")
+        info = requests.get(f"{TG}/getFile", params={"file_id": f["file_id"]}).json()
+        path = info["result"]["file_path"]
+        data = requests.get(f"https://api.telegram.org/file/bot{E('TELEGRAM_BOT_TOKEN')}/{path}", timeout=120).content
+        name = f.get("file_name") or f"{f.get('performer','')} {f.get('title','') or 'song'}".strip() + Path(path).suffix
+        saved = add_my_song(name, data)
+        tg_text(f"🎵 Saved to My music: {saved}\nAb sirf aapke songs use honge ({len(my_songs())} song(s)). "
+                f"Naye cards mein yeh lagenge; purane card pe reply karo: gaana badlo")
+    except Exception as e:
+        tg_text(f"⚠️ Song save nahi hua: {_hide(e)[:150]}")
+
 def card_for_reply(msg):
     rep_to = msg.get("reply_to_message") or {}
     rid = rep_to.get("message_id")
@@ -1302,6 +1356,15 @@ def telegram_loop():
                 msg = u.get("message", {})
                 if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
                 t = msg.get("text", "")
+                f = msg.get("audio") or msg.get("voice") or (msg.get("document") if str(
+                    (msg.get("document") or {}).get("mime_type", "")).startswith(("audio", "video")) or str(
+                    (msg.get("document") or {}).get("file_name", "")).lower().endswith(AUDIO_EXT) else None)
+                if f:
+                    threading.Thread(target=receive_song, args=(f,)).start(); continue
+                if t and "instagram.com" in t and ("/audio/" in t or "/reel" in t):
+                    tg_text("Instagram links mujhe khulte nahi 🙏 (Instagram apps ko audio nahi deta).\n"
+                            "Song ka NAAM bhejo (jaise: song Interstellar) ya audio FILE bhejo 📎 - main use add kar dunga.")
+                    continue
                 if t and not t.startswith("/"):
                     act, n = understand(t)
                     if msg.get("reply_to_message"):
@@ -1551,6 +1614,54 @@ def portal_run():
     threading.Thread(target=daily_run).start()
     _flash["msg"] = "Making today's samples… refresh in ~30 seconds."; time.sleep(1.5); return redirect("/")
 
+# ---- Your saved Instagram audios (saved_songs.json): found in Instagram's library and ⭐ starred
+SAVED_SONGS = HERE / "saved_songs.json"
+
+def import_saved_songs(report=print):
+    """Find each song from saved_songs.json in Instagram's music library and ⭐ it. Only these get used."""
+    import difflib
+    songs = json.loads(SAVED_SONGS.read_text(encoding="utf-8")).get("songs", []) if SAVED_SONGS.exists() else []
+    if not songs or not music_on(): return [], []
+    fav, block, p = music_prefs()
+    found, missing = [], []
+    for sng in songs:
+        title, artist = sng.get("title", "").strip(), sng.get("artist", "").strip()
+        first_artist = artist.split(",")[0].strip()
+        best, best_score = None, 0.0
+        for qy in (f"{title} {first_artist}", title):
+            try:
+                res = search_music(qy)
+            except Exception as e:
+                report(f"search failed for {title}: {_hide(e)[:100]}"); res = []
+            for a in res:
+                ts = difflib.SequenceMatcher(None, _norm(title), _norm(a.get("title", ""))).ratio()
+                ar = 1.0 if _norm(first_artist) and _norm(first_artist) in _norm(a.get("display_artist", "")) else 0.0
+                sc = ts * 0.7 + ar * 0.3
+                if sc > best_score: best, best_score = a, sc
+            if best_score >= 0.85: break
+        if best and best_score >= 0.6:
+            i = str(best["audio_id"])
+            fav[i] = {"title": best.get("title", title), "artist": best.get("display_artist", artist),
+                      "preview": best.get("download_url", ""), "from": "saved"}
+            if i in block: block.remove(i)
+            found.append(f"{best.get('title', title)} - {best.get('display_artist', artist)}")
+        else:
+            missing.append(f"{title} - {artist}")
+    save(MUSIC_PREFS, p)
+    st = load(SETTINGS_FILE, {}); st["saved_songs_mtime"] = SAVED_SONGS.stat().st_mtime; save(SETTINGS_FILE, st)
+    report(f"🎵 Your saved songs: found {len(found)} of {len(songs)} in Instagram's library. Only these will be used.")
+    if missing: report("Not found (Instagram doesn't allow these for apps): " + "; ".join(missing))
+    return found, missing
+
+def auto_import_saved_songs():
+    """At start: import again whenever saved_songs.json changed."""
+    try:
+        if SAVED_SONGS.exists() and music_on() and \
+                load(SETTINGS_FILE, {}).get("saved_songs_mtime") != SAVED_SONGS.stat().st_mtime:
+            import_saved_songs(report=lambda m: (print(m, flush=True), tg_text(m)))
+    except Exception as e:
+        print("saved songs import failed:", _hide(e), flush=True)
+
 def search_music(query):
     """Search Instagram's music by song name or artist - no filtering, you decide."""
     r = requests.get(f"https://graph.facebook.com/{GV()}/ig_audio", params={
@@ -1558,6 +1669,36 @@ def search_music(query):
         "search_query": query}).json()
     if "error" in r: raise RuntimeError(r["error"].get("message", r))
     return [a for a in r.get("audio", r.get("data", [])) if a.get("audio_id")]
+
+@app.post("/importsaved")
+def portal_importsaved():
+    if request.form.get("t") != PORTAL_TOKEN: return "expired page, go back and refresh", 403
+    out = []
+    import_saved_songs(report=out.append)
+    _flash["msg"] = " ".join(out)[:400]
+    return redirect("/music")
+
+@app.get("/mymusic/<name>")
+def portal_mymusic(name):
+    f = MY_MUSIC / Path(name).name
+    return send_file(f) if f.exists() else ("not found", 404)
+
+@app.post("/mymusic_upload")
+def portal_mymusic_upload():
+    if request.form.get("t") != PORTAL_TOKEN: return "expired page, go back and refresh", 403
+    n = 0
+    for up in request.files.getlist("files"):
+        if up and up.filename and up.filename.lower().endswith(AUDIO_EXT):
+            add_my_song(up.filename, up.read()); n += 1
+    _flash["msg"] = f"🎵 Added {n} song(s) to My music." if n else "Choose audio files (mp3, m4a, wav...)."
+    return redirect("/music")
+
+@app.post("/mymusic_remove")
+def portal_mymusic_remove():
+    if request.form.get("t") != PORTAL_TOKEN: return "expired page, go back and refresh", 403
+    f = MY_MUSIC / Path(request.form.get("name", "")).name
+    if f.exists(): f.unlink()
+    return redirect("/music")
 
 @app.get("/music")
 def music_page():
@@ -1569,8 +1710,10 @@ def music_page():
             results = search_music(q)
         else:
             _music_cache.update(t=time.time(), list=music_candidates()); results = _music_cache["list"]
-    except Exception as e:
-        return f"Could not load music from Instagram: {escape(_hide(e))}", 200
+    except Exception as e:   # still show your own songs and ⭐ list
+        results, ig_err = [], f"<p style=color:#f85149>Could not load music from Instagram: {escape(_hide(e))[:200]}</p>"
+    else:
+        ig_err = ""
     T = PORTAL_TOKEN
     def row(a):
         i = str(a["audio_id"])
@@ -1591,10 +1734,21 @@ def music_page():
     return f"""<html><head><meta charset=utf-8><title>Music library</title><style>body{{font-family:sans-serif;background:#111;
 color:#eee;padding:24px;max-width:1100px;margin:auto}} td{{padding:8px;border-bottom:1px solid #333}}
 button{{color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}}</style></head><body>
-<p><a href=/ style=color:#8ab4f8>← back</a></p><h2>🎵 Music library</h2><p><b>{note}</b> Blocked songs are never used.</p>
+<p><a href=/ style=color:#8ab4f8>← back</a></p>
+<h2>🎵 My music ({len(my_songs())})</h2>
+<p><b>Your own songs come first:</b> once you add even one, ONLY your songs are used (taking turns).
+Add the songs you saved on Instagram: send the audio file to the Telegram bot, or upload here.</p>
+<form method=post action=/mymusic_upload enctype=multipart/form-data><input type=hidden name=t value={PORTAL_TOKEN}>
+<input type=file name=files multiple accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg"> <button style='background:#1a7f37'>⬆️ Upload</button></form>
+{"".join(f"<p>🎵 {escape(f.stem)} <audio controls preload=none data-max='{E('REEL_SECONDS','8')}' src='/mymusic/{escape(f.name)}'></audio> "
+         f"<form method=post action=/mymusic_remove style='display:inline'><input type=hidden name=t value={PORTAL_TOKEN}>"
+         f"<input type=hidden name=name value='{escape(f.name)}'><button style='background:#a40e26'>Remove</button></form></p>" for f in my_songs())}
+<h2>🎵 Music library</h2><p><b>{note}</b> Blocked songs are never used.</p>
 <form method=get action=/music><input type=text name=q value='{escape(q)}' placeholder='Search any song or artist on Instagram, e.g. Interstellar, Hans Zimmer, piano instrumental'
  style='width:70%;padding:9px;border-radius:6px;border:1px solid #444;background:#222;color:#eee'> <button style='background:#0969da'>🔎 Search</button></form>
-<h3>Your ⭐ songs</h3><ul>{favs}</ul>
+<h3>Your ⭐ songs</h3>
+<form method=post action=/importsaved><input type=hidden name=t value={T}><button style='background:#8250df'>🔄 Re-import my saved Instagram songs (saved_songs.json)</button></form>
+<ul>{favs}</ul>{ig_err}
 <h3>{("Results for: " + escape(q)) if q else "Calm tracks Instagram offers (listen and decide)"}</h3><table>{rows}</table><script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
 if(a.currentTime>=parseFloat(a.dataset.max||'8')){{a.pause();a.currentTime=0;}}}});}});</script></body></html>"""
 
@@ -1905,6 +2059,7 @@ if __name__ == "__main__":
         elif cmd == "--status": cli_status()
         elif cmd == "--reeltest": cli_reeltest()
         elif cmd == "--lastposts": cli_lastposts()
+        elif cmd == "--importsongs": import_saved_songs()
         else: print("Use: --check | --reeltest | --lastposts | --run | --idea \"text\" | --exact \"text\" | --status")
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
@@ -1919,6 +2074,7 @@ if __name__ == "__main__":
     threading.Thread(target=lambda: (time.sleep(5), tg_text("🟢 DSR agent started on the computer. Send /help for the menu.")),
                      daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(20), token_watch()), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs()), daemon=True).start()
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
     print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)

@@ -1,0 +1,24 @@
+{
+  "_note": "Your saved Instagram audios (from your screenshots). The agent finds each one in Instagram's music library and uses ONLY these, taking turns. Add more lines anytime: {\"title\": \"...\", \"artist\": \"...\"}",
+  "songs": [
+    {"title": "Beanie - Piano Version (Slowed)", "artist": "Penguin Piano"},
+    {"title": "Art of life", "artist": "Lesfm"},
+    {"title": "Choices to Make", "artist": "Oceanic Piano"},
+    {"title": "Aadat Sad (Instrumental)", "artist": "Atikur Rahman Himel"},
+    {"title": "Forever", "artist": "The Little Dippers"},
+    {"title": "Bittersweet Symphony", "artist": "Marc Scibilia"},
+    {"title": "Forcing", "artist": "DARKROOM"},
+    {"title": "A Kind of Light", "artist": "Yehezkel Raz, Claudio Constantini"},
+    {"title": "Sad Truth", "artist": "Ludovic GISSELBRECHT-CARQUET, OSCAR HENDERSON, ROMROSS"},
+    {"title": "The Winner Is", "artist": "DeVotchKa, Mychael Danna"},
+    {"title": "Observar", "artist": "Mateo Nieto"},
+    {"title": "No Surprises (Live)", "artist": "The Chestertons"},
+    {"title": "Cowpoke", "artist": "Isaiah Sheffield"},
+    {"title": "Apocalypse", "artist": "Cigarettes After Sex"},
+    {"title": "Little Things", "artist": "Adrián Berenguer"},
+    {"title": "La Foule", "artist": "Clavier"},
+    {"title": "they come and go", "artist": "i don't like mirrors"},
+    {"title": "Old Enough To Understand", "artist": "Kaelor, Avarosa, Benjamin Sem"},
+    {"title": "Me And The Devil Instrumental", "artist": "Ergashov"}
+  ]
+}

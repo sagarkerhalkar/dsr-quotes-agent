@@ -1287,6 +1287,30 @@ def approve_all(who="Telegram"):
            f"Kul schedule mein: {len(pl)} cards. Dekhne ke liye likho: schedule dikhao")
     return n
 
+AM_WORDS = ("am", "a.m", "a.m.", "subah", "subha", "savere", "sawere", "morning")
+PM_WORDS = ("pm", "p.m", "p.m.", "shaam", "sham", "shyam", "raat", "rat", "dopahar", "dopehar", "evening", "night", "afternoon")
+
+def parse_time(t):
+    """'raat 8 baje' -> 20:00, '5 pm' -> 17:00, '2 baje' -> 14:00, 'subah 9' -> 09:00. Returns ('HH:MM', rest) or (None, t)."""
+    m = re.search(r"(?<!\d)(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?|baje|bje|baj|bajey|bajkar|o'?clock)(?![a-z])", t)
+    if not m:
+        m2 = re.search(r"(subah|subha|savere|shaam|sham|raat|rat|dopahar|dopehar|morning|evening|night)\s*(?:ko|ke)?\s*(\d{1,2})(?:[:.](\d{2}))?(?!\d)", t)
+        if not m2: return None, t
+        h, mi, unit, span = int(m2.group(2)), int(m2.group(3) or 0), "", m2.group(0)
+    else:
+        h, mi, unit, span = int(m.group(1)), int(m.group(2) or 0), m.group(3).replace(".", ""), m.group(0)
+    if not (0 <= h <= 23 and 0 <= mi <= 59): return None, t
+    am = unit == "am" or _has(t, *AM_WORDS)
+    pm = unit == "pm" or _has(t, *PM_WORDS)
+    if h <= 12:
+        if pm and h < 12: h += 12
+        elif am and h == 12: h = 0
+        elif not am and not pm and 1 <= h <= 6: h += 12      # "2 baje", "4 baje" -> afternoon
+    rest = t.replace(span, " ")
+    for w in AM_WORDS + PM_WORDS + ("ko", "pe", "par", "time", "dalo", "daalo", "daal", "dal do"):
+        rest = re.sub(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", " ", rest)
+    return f"{h:02d}:{mi:02d}", rest
+
 def understand(text):
     """Turns everyday Hinglish/English into an action. Returns (action, number) or (None, None).
     Long messages are treated as ideas, so an idea that contains "ok" or "plan" is never mistaken for a command."""
@@ -1297,6 +1321,22 @@ def understand(text):
     today = _has(t, "aaj", "aj", "today", "todat", "tday")
     tomorrow = _has(t, "kal", "tomorrow", "tmrw")
     daily = _has(t, "roz", "rooz", "daily", "har din", "every day", "everyday", "per day", "rozana", "din me", "din mein")
+    # --- a posting TIME: "aaj raat 8 baje dalo", "kal 5 pm", "agle 3 din 2 baje", "roz 4 pm"
+    tm, rest_t = parse_time(t)
+    if tm and words <= 12:
+        today_d = dt.datetime.now(IST).date()
+        days, cnt = None, None
+        mr = re.search(r"(?:agle|next|aane wale)\s*(\d{1,2})\s*(?:din|days?)", rest_t)
+        if mr:
+            days = [today_d + dt.timedelta(days=i) for i in range(1, int(mr.group(1)) + 1)]
+            rest_t = rest_t.replace(mr.group(0), " ")
+        else:
+            d1, r1 = parse_day(rest_t)
+            if d1: days, rest_t = [d1], r1
+            elif _has(rest_t, "aaj", "aj", "today", "tday"): days = [today_d]
+            elif _has(rest_t, "kal", "tomorrow", "tmrw"): days = [today_d + dt.timedelta(days=1)]
+        cnt = _number(rest_t)
+        return "time", (days, tm, cnt)
     # --- a range: "agle 5 din 3 post" / "next 5 days 3 posts"
     m = re.search(r"(?:agle|next|aane wale)\s*(\d{1,2})\s*(?:din|days?)", t)
     if m and words <= 10:
@@ -1339,6 +1379,7 @@ HELP_TEXT = ("Just write normally 🙂\n\n"
              "📅 aaj 4 post · roz 2 post · kal 3 post\n"
              "📅 parso 3 post · monday 2 post · 15 dec 4 post · agle 5 din 3 post\n"
              "🛑 kal post nahi · sunday post nahi  (day off)\n"
+             "⏰ aaj raat 8 baje dalo · kal 5 pm · agle 3 din 2 baje · roz 4 pm  (normally 4 PM)\n"
              "➕ 100 quote banao · 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
              "✅ sab approve kar do  (all waiting cards go into the schedule)\n"
              "✍️ Any idea in Hinglish → I make a card\n\n"
@@ -1359,6 +1400,21 @@ def do_setting(action, n):
         set_day(day, k)
         name = "Aaj" if day == today else "Kal" if day == today + dt.timedelta(days=1) else day.strftime("%a %d %b")
         return tg_text(f"👍 {name}: {k} post." if k else f"👍 {name}: koi post nahi (chhutti).")
+    if action == "time":
+        days, hhmm, cnt = n
+        set_time(days, hhmm)
+        if cnt is not None and 0 <= cnt <= 25 and days:
+            for d in days: set_day(d, cnt)
+        nice = nice_time(hhmm)
+        if days is None:
+            return tg_text(f"👍 Ab roz post {nice} pe jayegi" + (f" ({cnt} post)" if cnt else "") +
+                           ". (Jis din alag time bataoge, us din woh time.)")
+        label = ("Aaj" if days == [today] else "Kal" if days == [today + dt.timedelta(days=1)]
+                 else f"Agle {len(days)} din" if len(days) > 1 else days[0].strftime("%a %d %b"))
+        past = " (yeh time nikal chuka hai - abhi post ho jayegi)" if days == [today] and \
+            dt.datetime.now(IST).strftime("%H:%M") > hhmm else ""
+        return tg_text(f"👍 {label} post {nice} pe jayegi" + (f", {cnt} post" if cnt is not None else "") +
+                       f".{past} Baaki din: {nice_time(load(SETTINGS_FILE, {}).get('post_time') or E('POST_TIME', '16:00'))}.")
     if action == "range":
         days, k = n
         if not (1 <= days <= 60 and 0 <= k <= 25): return tg_text("1 se 60 din, aur 0 se 25 post roz tak.")
@@ -1372,7 +1428,7 @@ def do_setting(action, n):
     if action == "perday":
         if not 1 <= n <= 25: return tg_text("Roz 1 se 25 post tak rakh sakte ho.")
         st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(n); save(SETTINGS_FILE, st)
-        return tg_text(f"👍 Ab roz {n} post jayengi (pehli {E('POST_TIME','08:00')} baje).")
+        return tg_text(f"👍 Ab roz {n} post jayengi (pehli {nice_time(time_for(dt.datetime.now(IST).date()))} pe).")
     if action == "more":
         n = max(1, min(100, n)); tg_text(f"👍 {n} naye cards bana raha hoon…")
         return threading.Thread(target=daily_run, args=(n,)).start()
@@ -1497,7 +1553,7 @@ def telegram_loop():
                         if not act:   # you replied with your own words -> corrected new card
                             threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
                             continue
-                    if act in ("date", "range"):
+                    if act in ("date", "range", "time"):
                         threading.Thread(target=do_setting, args=(act, n)).start(); continue
                     if act in ("today", "tomorrow", "perday", "more", "schedule", "status", "clear", "help"):
                         if act in ("today", "tomorrow", "perday", "more") and n is None:
@@ -1684,7 +1740,8 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 <h3>Daily post limit</h3>
 {form("limit", f"<input type=text name=n value='{post_limit()}' style='width:60px'> <button style='background:#555'>Save</button></form>")}
 <h3>📅 Posting schedule ({len(sched)} approved)</h3>
-<p>{posts_for(dt.datetime.now(IST).date())} post(s) today, {post_limit()} per day normally · first post at {E("POST_TIME","08:00")}, then every {E("POST_GAP_MIN","15")} min</p>
+<p>{posts_for(dt.datetime.now(IST).date())} post(s) today, {post_limit()} per day normally · first post at {nice_time(time_for(dt.datetime.now(IST).date()))} today, {nice_time(load(SETTINGS_FILE, {}).get("post_time") or E("POST_TIME", "16:00"))} normally, then every {E("POST_GAP_MIN","15")} min</p>
+{form("posttime", f"Daily time: <input type=text name=hhmm value='{load(SETTINGS_FILE, {}).get('post_time') or E('POST_TIME', '16:00')}' style='width:70px'> (24h, e.g. 16:00) <button style='background:#555'>Save</button></form>")}
 {form("perday", f"Posts per day: <input type=text name=n value='{post_limit()}' style='width:50px'> <button style='background:#555'>Save</button></form>")}
 {form("today", f"Today only: <input type=text name=n value='{posts_for(dt.datetime.now(IST).date())}' style='width:50px'> <button style='background:#555'>Save</button></form>")}
 <table>{sched_rows or "<tr><td>Nothing approved yet. Approve cards above with ✅.</td></tr>"}</table>
@@ -1948,6 +2005,16 @@ def portal_approveall():
     _flash["msg"] = f"✅ {n or 0} card(s) approved and scheduled - see 📅 below."
     return redirect("/")
 
+@app.post("/posttime")
+def portal_posttime():
+    if not _check(): return "expired page, go back and refresh", 403
+    v = request.form.get("hhmm", "").strip()
+    if re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v):
+        set_time(None, f"{int(v.split(':')[0]):02d}:{v.split(':')[1]}"); _flash["msg"] = f"⏰ Posts now go at {nice_time(time_for(dt.date(2000,1,1)))} every day."
+    else:
+        _flash["msg"] = "Write the time like 16:00 or 09:30."
+    return redirect("/")
+
 @app.post("/perday")
 def portal_perday():
     if not _check(): return "expired page, go back and refresh", 403
@@ -1993,8 +2060,26 @@ def set_today(n):
     st = load(SETTINGS_FILE, {}); st.setdefault("day_override", {})[dt.datetime.now(IST).date().isoformat()] = int(n)
     st["day_override"] = dict(list(st["day_override"].items())[-30:]); save(SETTINGS_FILE, st)
 
+def time_for(day):
+    """Posting time for that day: your special time for that day, else your daily time, else 4 PM."""
+    st = load(SETTINGS_FILE, {})
+    return st.get("time_override", {}).get(day.isoformat()) or st.get("post_time") or E("POST_TIME", "16:00")
+
+def nice_time(hhmm):
+    return dt.datetime.strptime(hhmm, "%H:%M").strftime("%I:%M %p").lstrip("0")
+
+def set_time(days, hhmm):
+    st = load(SETTINGS_FILE, {})
+    if days is None:
+        st["post_time"] = hhmm
+    else:
+        ov = st.setdefault("time_override", {})
+        for d in days: ov[d.isoformat()] = hhmm
+        st["time_override"] = dict(sorted(ov.items())[-90:])
+    save(SETTINGS_FILE, st)
+
 def slot_times(day):
-    hh, mm = map(int, E("POST_TIME", "08:00").split(":"))
+    hh, mm = map(int, time_for(day).split(":"))
     start = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=IST)
     gap = int(E("POST_GAP_MIN", "15"))
     return [start + dt.timedelta(minutes=gap * i) for i in range(posts_for(day))]

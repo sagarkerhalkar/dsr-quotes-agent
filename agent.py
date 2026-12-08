@@ -47,7 +47,7 @@ def load(p, d):
 def save(p, v):
     p.write_text(json.dumps(v, indent=2, ensure_ascii=False), encoding="utf-8")
 
-lock = threading.Lock()
+lock = threading.RLock()  # re-entrant: safe when a locked step calls another locked step
 
 def add_to_queue(text, source):
     text = clean_line(text)
@@ -460,7 +460,8 @@ PROGRESS = {"busy": False, "step": "", "since": None}
 def progress(step):
     PROGRESS["step"] = step; print("[samples]", step, flush=True)
 
-def daily_run():
+def daily_run(n=None):
+    if n: os.environ["_RUN_N"] = str(max(1, min(50, int(n))))
     if PROGRESS["busy"]: return notify("⏳ Already making samples, please wait.")
     PROGRESS.update(busy=True, since=dt.datetime.now(IST)); progress("starting")
     try:
@@ -476,7 +477,7 @@ def daily_run():
 def _daily_run():
     """Makes QUOTES_PER_DAY samples (10-25). You approve the best ones; only
     DAILY_POST_LIMIT of them can go live each day."""
-    target = max(1, min(25, int(E("QUOTES_PER_DAY", "10"))))
+    target = max(1, min(50, int(os.environ.pop("_RUN_N", "") or E("QUOTES_PER_DAY", "10"))))
     seen = load(SEEN_FILE, [])
     made = 0
     notify(f"🌅 Good morning! Making {target} samples for today. "
@@ -521,7 +522,7 @@ def send_preview(qid, text, path, source):
     capt = f"\n\n✍️ Caption:\n{full_caption(it)}" if it.get("caption") else ""
     cap = f"New post for approval\n\n\"{text}\"{capt}\n{song}\n\nSource: {source}\nID: {qid}"
     if E("TELEGRAM_BOT_TOKEN"):
-        kb = {"inline_keyboard": [[{"text": "✅ Post", "callback_data": f"ok:{qid}"},
+        kb = {"inline_keyboard": [[{"text": "✅ Approve", "callback_data": f"ok:{qid}"},
                                    {"text": "🔄 Change", "callback_data": f"re:{qid}"},
                                    {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]
               + [[{"text": "✍️ New caption", "callback_data": f"cp:{qid}"}]
@@ -616,11 +617,44 @@ CAPTION_PROMPT = """{voice}
 TASK: Write the Instagram CAPTION for this quote post. The quote is already on the image:
 "{quote}"
 The caption goes one step deeper into the SAME thought, in Digraj sir's voice, talking to the student:
-- 2 to 4 short sentences, max 60 words. Plain, warm, sharp English with perfect grammar.
-- Do not repeat the quote word for word. Add the reason, a real student moment, or what to do today.
-- End with ONE short line that invites action or reflection (e.g. a question, "Save this for exam week.").
-- No hashtags, no emojis, no quotation marks around the caption.
+- ONE paragraph of 4 to 6 sentences (about 60-100 words).
+- Simple to medium English that a Class 9 student understands at first reading. Perfect grammar and punctuation.
+- Do not repeat the quote word for word. Explain the idea with a real student situation, then end with a
+  calm, encouraging line about what to do or how to see it.
+- No hashtags, no emojis, no quotation marks around the caption, no lists.
+APPROVED EXAMPLES (this exact style and length, never copy them):
+Quote: "Comparing your chapter 3 with someone else's chapter 20 is not fair to you."
+Caption: Every student walks a different road. Some started earlier, some had more help, and some are simply in a different season of life. When you compare your beginning with someone else's middle, you only see what you lack, not how far you have come. Focus on your own pages. Read them carefully, write them honestly, and keep turning them every day. Your story is still being written, and it deserves your full attention.
+Quote: "College will not change you. Your habits in college will."
+Caption: Many students believe that a new place will turn them into a new person. A new college, a new city or a new hostel room can feel like a fresh start, but the place alone changes nothing. What changes you is what you do there every day: when you wake up, how you use your free hours and who you spend your time with. Build good habits early, and college can become the best chapter of your life.
+Quote: "A bad result is information, not a verdict."
+Caption: A low score can feel like the end of the world, but it is really a message. It tells you which chapters need more time, which mistakes keep repeating and where your preparation was weak. Read that message calmly, without blaming yourself. Fix one gap at a time, and then try again. The students who grow the most are not the ones who never fail, but the ones who learn something every time they do.
+{caption_taste}
 Return ONLY the caption text."""
+
+def caption_taste():
+    _, _, t = taste()
+    liked, disliked = t.get("cap_liked", []), t.get("cap_disliked", [])
+    out = ""
+    if liked: out += "\nCAPTIONS THE FOUNDER APPROVED (match this quality):\n" + "\n".join(f"- {x}" for x in liked[-5:])
+    if disliked: out += ("\nCAPTIONS THE FOUNDER REJECTED (never write like these - avoid their wording, tone "
+                         "and ideas):\n" + "\n".join(f"- {x}" for x in disliked[-10:]))
+    return out
+
+def remember_caption(kind, text):
+    if not text: return
+    with lock:
+        _, _, t = taste()
+        key = "cap_liked" if kind == "liked" else "cap_disliked"
+        lst = t.setdefault(key, [])
+        if text not in lst: lst.append(text)
+        t[key] = lst[-60:]
+        save(TASTE_FILE, t)
+
+def caption_too_close_to_rejected(c):
+    import difflib
+    n = _norm(c)
+    return any(difflib.SequenceMatcher(None, n, _norm(d)).ratio() > 0.7 for d in taste()[2].get("cap_disliked", []))
 
 FALLBACK_CAPTIONS = [
     "Read it once more, slowly. Then do the one thing you have been postponing since morning.",
@@ -632,11 +666,15 @@ FALLBACK_CAPTIONS = [
 def write_caption(quote):
     if has_ai():
         try:
-            c = ai(CAPTION_PROMPT.format(voice=voice_now(), quote=quote), max_tokens=400, strong=True).strip()
+            c = ""
+            for attempt in range(2):   # try again once if it resembles a caption you rejected
+                c = ai(CAPTION_PROMPT.format(voice=voice_now(), quote=quote, caption_taste=caption_taste()),
+                       max_tokens=600, strong=True).strip()
+                if not caption_too_close_to_rejected(c): break
             c = c.strip('"').replace("#", "").strip()
             fixed = polish([c], keep_all=True)
             c = (fixed[0] if fixed else c).strip()
-            if 20 <= len(c) <= 600 and "{" not in c: return c
+            if 20 <= len(c) <= 900 and "{" not in c: return c
         except Exception as e:
             print("caption failed, using a ready one:", str(e)[:120], flush=True)
     return FALLBACK_CAPTIONS[sum(map(ord, quote)) % len(FALLBACK_CAPTIONS)]
@@ -998,9 +1036,14 @@ def handle_decision(data, who):
     with lock:
         q = load(QUEUE_FILE, {})
         item = q.get(qid)
-        if not item or item["status"] != "pending":
+        if not item or item["status"] not in ("pending", "scheduled") or (
+                item["status"] == "scheduled" and action not in ("now", "unq")):
             return notify(f"{qid}: already handled or not found.")
+        if action == "unq":   # take it out of the queue, back to waiting
+            item["status"] = "pending"; save(QUEUE_FILE, q)
+            return notify(f"↩️ {qid} removed from the schedule. It is waiting again.")
         if action == "cp":
+            remember_caption("disliked", item.get("caption", ""))
             threading.Thread(target=lambda: (attach_caption(qid, item["text"]), resend_one(qid))).start()
             return
         if action == "mu":
@@ -1009,16 +1052,23 @@ def handle_decision(data, who):
             threading.Thread(target=lambda: (attach_music(qid, item["text"], avoid=cur),
                                              resend_one(qid))).start()
             return
+        if action == "ok":   # ✅ Approve = add to the posting queue
+            item["status"] = "scheduled"; item["sched_order"] = time.time(); save(QUEUE_FILE, q)
+            if item.get("caption"): remember_caption("liked", item["caption"])
+            when = next((w for k2, w in plan() if k2 == qid), None)
+            return notify(f"📅 Approved ({who}). It will post {when or 'soon'}. "
+                          f"Queue: {sum(1 for x in q.values() if x.get('status') == 'scheduled')} card(s).")
+        if action == "now": action = "ok"   # 🚀 Post now = the old immediate posting
         if action == "ok" and music_on() and not music_prefs()[0] and E("MUSIC_AUTO", "1") != "1":
             return notify("🎵 Choose your music first: open the 🎵 music library in the portal (or send /song piano), "
                           "tap ⭐ on songs you like, then tap ✅ Post again. The card is still waiting.")
         if action == "ok":
             today = dt.datetime.now(IST).date().isoformat()
             done = sum(1 for x in q.values() if x.get("posted_on") == today)
-            limit = post_limit()
-            if done >= limit:  # keep it pending so it can be approved tomorrow
-                return notify(f"⏸️ Already posted {done} today (limit {limit}). "
-                              f"{qid} stays saved; tap ✅ on it again tomorrow.")
+            limit = posts_for(dt.datetime.now(IST).date())
+            if done >= limit and not item.get("_force"):
+                return notify(f"⏸️ Already posted {done} today (today's number is {limit}). "
+                              f"Raise it with /today {done + 1}, or approve it and it will post on the next free day.")
         item["status"] = {"ok": "approved", "no": "rejected", "re": "changed"}[action]
         save(QUEUE_FILE, q)
     if action in ("no", "re"):
@@ -1046,14 +1096,16 @@ def handle_decision(data, who):
         with lock:
             q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid
             m = q[qid].get("music")
-            q[qid]["posted_on"] = dt.datetime.now(IST).date().isoformat(); save(QUEUE_FILE, q)
+            q[qid]["posted_on"] = dt.datetime.now(IST).date().isoformat(); q[qid].pop("_force", None); save(QUEUE_FILE, q)
         remember("liked", item["text"])
         if m and "Reel" in how: remember_song("liked", m)
         notify(f"✅ Posted to Instagram {how} ({who}): \"{item['text']}\"")
     except Exception as e:
         with lock:
-            q = load(QUEUE_FILE, {}); q[qid]["status"] = "pending"; save(QUEUE_FILE, q)
-        notify(f"⚠️ Instagram post failed for {qid}: {e}")
+            q = load(QUEUE_FILE, {})
+            back = "scheduled" if item.get("_force") else "pending"   # a scheduled card goes back in the queue
+            q[qid]["status"] = back; q[qid].pop("_force", None); save(QUEUE_FILE, q)
+        notify(f"⚠️ Instagram post failed for {qid}: {_hide(e)}" + (" It stays in the queue." if item.get("_force") else ""))
 
 # ---------------------------------------------------------------- Telegram listener (long polling)
 def telegram_loop():
@@ -1097,6 +1149,19 @@ def telegram_loop():
                     fav, _, _ = music_prefs()
                     tg_text("⭐ Your songs:\n" + "\n".join(f"• {v.get('title','?')} - {v.get('artist','')}" for v in fav.values())
                             if fav else "No ⭐ songs yet. Search with: /song Interstellar")
+                elif t.startswith("/today"):
+                    parts = t.split()
+                    if len(parts) == 2 and parts[1].isdigit() and 0 <= int(parts[1]) <= 25:
+                        set_today(int(parts[1])); tg_text(f"👍 Today: {parts[1]} post(s). Tomorrow goes back to {post_limit()}.")
+                    else:
+                        tg_text(f"Today: {posts_for(dt.datetime.now(IST).date())} post(s). Change it like: /today 4")
+                elif t.startswith("/more"):
+                    parts = t.split(); n = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 20
+                    tg_text(f"Making {max(1, min(50, n))} new cards…"); threading.Thread(target=daily_run, args=(n,)).start()
+                elif t.startswith("/schedule"):
+                    pl = plan()
+                    tg_text("📅 Schedule:\n" + "\n".join(f"• {w}: {load(QUEUE_FILE, {})[k]['text'][:60]}" for k, w in pl[:25])
+                            if pl else "Nothing approved yet. Tap ✅ Approve on cards.")
                 elif t.strip() == "/clear":
                     tg_text(f"🗑 Deleted {clear_cards()} waiting card(s). Old messages above won't work anymore.")
                 elif t.startswith("/cards"):
@@ -1115,7 +1180,7 @@ def telegram_loop():
                             "/quote <idea> – same as typing an idea\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
                             "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n/cards – send me all waiting cards again\n"
-                            "/clear – delete all waiting cards\n"
+                            "/clear – delete all waiting cards\n/today 4 – posts for today only\n/more 20 – make 20 new cards\n/schedule – what posts when\n"
                             "/song Interstellar – find a song and ⭐ it\n/mysongs – your ⭐ songs\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except requests.exceptions.ReadTimeout:
@@ -1207,8 +1272,12 @@ def portal():
            + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else
            ("<p>🎵 <i>No song yet - <a href=/music style='color:#8ab4f8'>⭐ choose your songs</a>, then click 🎵 below.</i></p>"
             + f"{btn(k,'mu','🎵 Add my song','#6639ba')}<br><br>" if music_on() else ""))
-        + f"{btn(k,'ok','✅ Post','#1a7f37')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
+        + f"{btn(k,'ok','✅ Approve','#1a7f37')} {btn(k,'now','🚀 Post now','#0969da')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
         for k, v in pending) or "<p>No cards waiting. Make some below 👇</p>"
+    sched = plan()
+    sched_rows = "".join(
+        f"<tr><td><b>{escape(w)}</b></td><td>{escape(q[k]['text'][:80])}</td>"
+        f"<td>{btn(k,'now','🚀 Post now','#0969da')} {btn(k,'unq','↩ Remove','#555')}</td></tr>" for k, w in sched)
     done = "".join(f"<li>{escape(v['text'][:90])} <small>({v.get('posted_on','')})</small></li>" for k, v in posted)
     rows = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in _status_rows().items())
     msg = _flash.pop("msg", "") ; _flash["msg"] = ""
@@ -1239,6 +1308,13 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 {form("tgresend", "<button style='background:#229ed9'>📲 Send waiting cards to Telegram</button></form>")}
 <h3>Daily post limit</h3>
 {form("limit", f"<input type=text name=n value='{post_limit()}' style='width:60px'> <button style='background:#555'>Save</button></form>")}
+<h3>📅 Posting schedule ({len(sched)} approved)</h3>
+<p>{posts_for(dt.datetime.now(IST).date())} post(s) today, {post_limit()} per day normally · first post at {E("POST_TIME","08:00")}, then every {E("POST_GAP_MIN","15")} min</p>
+{form("perday", f"Posts per day: <input type=text name=n value='{post_limit()}' style='width:50px'> <button style='background:#555'>Save</button></form>")}
+{form("today", f"Today only: <input type=text name=n value='{posts_for(dt.datetime.now(IST).date())}' style='width:50px'> <button style='background:#555'>Save</button></form>")}
+<table>{sched_rows or "<tr><td>Nothing approved yet. Approve cards above with ✅.</td></tr>"}</table>
+<h3>➕ Generate more cards</h3>
+{form("more", "Make <input type=text name=n value='20' style='width:50px'> new cards (10-50) <button style='background:#8250df'>Generate</button></form>")}
 <h3>Recently posted</h3><ul>{done or "<li>Nothing yet</li>"}</ul>
 <p style=color:#777>Only works on this computer. Page refreshes every minute. Telegram buttons still work too.</p>
 <script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
@@ -1260,7 +1336,9 @@ def portal_act():
     threading.Thread(target=handle_decision, args=(data, "web portal")).start()
     _flash["msg"] = {"cp": "Writing a new caption… refresh in a few seconds.",
                      "mu": "Picking a different song… refresh in a few seconds.",
-                     "ok": "Posting to Instagram… a Reel with music takes 1-3 minutes, then refresh.", "re": "Making a new version… refresh in a few seconds.",
+                     "ok": "✅ Approved - added to the posting schedule (see 📅 below).",
+                     "now": "🚀 Posting now… a Reel with music takes 1-3 minutes, then refresh.",
+                     "unq": "Removed from the schedule - the card is waiting again.", "re": "Making a new version… refresh in a few seconds.",
                      "no": "Rejected."}.get(data.split(":")[0], "Done.")
     time.sleep(1.5); return redirect("/")
 
@@ -1394,7 +1472,33 @@ def portal_caption():
         q = load(QUEUE_FILE, {})
         if k in q and c:
             q[k]["caption"] = c; save(QUEUE_FILE, q); _flash["msg"] = "💾 Caption saved."
+    if c: remember_caption("liked", c)
     return redirect("/")
+
+@app.post("/perday")
+def portal_perday():
+    if not _check(): return "expired page, go back and refresh", 403
+    n = request.form.get("n", "")
+    if n.isdigit() and 1 <= int(n) <= 25:
+        st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(n); save(SETTINGS_FILE, st)
+        _flash["msg"] = f"Now {n} post(s) per day."
+    return redirect("/")
+
+@app.post("/today")
+def portal_today():
+    if not _check(): return "expired page, go back and refresh", 403
+    n = request.form.get("n", "")
+    if n.isdigit() and 0 <= int(n) <= 25:
+        set_today(int(n)); _flash["msg"] = f"Today: {n} post(s). Tomorrow goes back to {post_limit()}."
+    return redirect("/")
+
+@app.post("/more")
+def portal_more():
+    if not _check(): return "expired page, go back and refresh", 403
+    n = request.form.get("n", "20")
+    n = int(n) if n.isdigit() else 20
+    threading.Thread(target=daily_run, args=(n,)).start()
+    _flash["msg"] = f"Making {max(1, min(50, n))} new cards… they appear one by one."; time.sleep(1.5); return redirect("/")
 
 @app.post("/limit")
 def portal_limit():
@@ -1405,20 +1509,86 @@ def portal_limit():
         _flash["msg"] = f"Now up to {n} posts per day."
     return redirect("/")
 
-# ---------------------------------------------------------------- daily scheduler
+# ---------------------------------------------------------------- posting schedule
+# You decide: posts per day (/limit 2) and "today only" (/today 4). First post at POST_TIME (08:00),
+# the next ones POST_GAP_MIN (15) minutes apart. Approved cards post in the order you approved them.
+def posts_for(day):
+    over = load(SETTINGS_FILE, {}).get("day_override", {})
+    return int(over.get(day.isoformat(), post_limit()))
+
+def set_today(n):
+    st = load(SETTINGS_FILE, {}); st.setdefault("day_override", {})[dt.datetime.now(IST).date().isoformat()] = int(n)
+    st["day_override"] = dict(list(st["day_override"].items())[-30:]); save(SETTINGS_FILE, st)
+
+def slot_times(day):
+    hh, mm = map(int, E("POST_TIME", "08:00").split(":"))
+    start = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=IST)
+    gap = int(E("POST_GAP_MIN", "15"))
+    return [start + dt.timedelta(minutes=gap * i) for i in range(posts_for(day))]
+
+def posted_on(day):
+    return sum(1 for x in load(QUEUE_FILE, {}).values() if x.get("posted_on") == day.isoformat())
+
+def plan():
+    """[(qid, 'Tue 09 Dec, 08:00 AM'), ...] for every approved card, in posting order."""
+    q = load(QUEUE_FILE, {})
+    queue = sorted([k for k, v in q.items() if v.get("status") == "scheduled"], key=lambda k: q[k].get("sched_order", 0))
+    out, now, day, i = [], dt.datetime.now(IST), dt.datetime.now(IST).date(), 0
+    while i < len(queue) and len(out) < 1000:
+        slots = slot_times(day)
+        free = slots[posted_on(day):] if day == now.date() else slots
+        if day == now.date() and now.hour >= 23: free = []
+        for t in free:
+            if i >= len(queue): break
+            label = ("today " if day == now.date() else t.strftime("%a %d %b, ")) + t.strftime("%I:%M %p")
+            if day == now.date() and t < now: label = "today (now - catching up)"
+            out.append((queue[i], label)); i += 1
+        day += dt.timedelta(days=1)
+    return out
+
+def poster():
+    """Posts the next approved card when a slot is due. If the computer was off, it catches up the same day."""
+    last_post = 0
+    while True:
+        try:
+            now = dt.datetime.now(IST); today = now.date()
+            due = [t for t in slot_times(today) if t <= now]
+            gap = int(E("POST_GAP_MIN", "15")) * 60
+            if len(due) > posted_on(today) and now.hour < 23 and time.time() - last_post >= min(gap, 600):
+                nxt = plan()
+                if nxt:
+                    qid = nxt[0][0]
+                    with lock:
+                        q = load(QUEUE_FILE, {}); q[qid]["status"] = "pending"; q[qid]["_force"] = True; save(QUEUE_FILE, q)
+                    handle_decision(f"now:{qid}", "schedule")
+                    last_post = time.time()
+                    left = sum(1 for x in load(QUEUE_FILE, {}).values() if x.get("status") == "scheduled")
+                    days = left / max(1, post_limit())
+                    if left and days <= 2:
+                        notify(f"📉 Only {left} approved card(s) left ({days:.0f} day(s)). Send /more 20 to make new ones.")
+                    elif not left:
+                        notify("📭 The queue is empty after this post. Send /more 20 or click 'Generate more' in the portal.")
+        except Exception as e:
+            print("poster error:", _hide(e), flush=True)
+        time.sleep(30)
+
 def scheduler():
+    """Daily: make new samples only when the approved queue is running low."""
     hh, mm = map(int, E("DAILY_TIME_IST", "09:00").split(":"))
     last = None
     while True:
         now = dt.datetime.now(IST)
         if (now.hour, now.minute) == (hh, mm) and last != now.date():
-            last = now.date(); threading.Thread(target=daily_run).start()
+            last = now.date()
+            left = sum(1 for x in load(QUEUE_FILE, {}).values() if x.get("status") == "scheduled")
+            if left < post_limit() * 3:
+                threading.Thread(target=daily_run).start()
         time.sleep(30)
 
 # ---------------------------------------------------------------- command-line tests
 def _hide(msg):
     msg = str(msg)
-    for k in ("TELEGRAM_BOT_TOKEN", "IG_ACCESS_TOKEN", "GEMINI_API_KEY", "ANTHROPIC_API_KEY",
+    for k in ("TELEGRAM_BOT_TOKEN", "IG_ACCESS_TOKEN", "IG_MUSIC_TOKEN", "GEMINI_API_KEY", "ANTHROPIC_API_KEY",
               "YOUTUBE_API_KEY", "IMGBB_API_KEY", "WHATSAPP_TOKEN"):
         if E(k): msg = msg.replace(E(k), "***")
     return msg[:300]
@@ -1522,6 +1692,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
+    threading.Thread(target=poster, daemon=True).start()
     with lock:   # remove any broken cards made by older versions
         q = load(QUEUE_FILE, {}); bad = 0
         for k, v in q.items():

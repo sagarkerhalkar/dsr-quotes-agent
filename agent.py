@@ -1202,6 +1202,50 @@ def _number(t):
         if _has(t, w): return n
     return None
 
+MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10,
+          "nov": 11, "dec": 12}
+WEEKDAYS = {"monday": 0, "mon": 0, "somvar": 0, "somwar": 0, "tuesday": 1, "tue": 1, "mangalvar": 1, "mangalwar": 1,
+            "wednesday": 2, "wed": 2, "budhvar": 2, "budhwar": 2, "thursday": 3, "thu": 3, "guruvar": 3, "guruwar": 3,
+            "veervar": 3, "friday": 4, "fri": 4, "shukravar": 4, "shukrawar": 4, "saturday": 5, "sat": 5,
+            "shanivar": 5, "shaniwar": 5, "sunday": 6, "sun": 6, "ravivar": 6, "raviwar": 6, "itvaar": 6, "itwar": 6}
+DAY_OFF = ("nahi", "nahin", "no post", "band", "off", "chhutti", "chutti", "mat")
+
+def parse_day(t):
+    """Finds a specific day in the message. Returns (date, text_without_the_date) or (None, t)."""
+    today = dt.datetime.now(IST).date()
+    m = re.search(r"(?<!\d)(\d{1,2})\s*(?:st|nd|rd|th)?\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*", t)
+    if m:
+        d, mo = int(m.group(1)), MONTHS[m.group(2)]
+        try:
+            day = dt.date(today.year, mo, d)
+            if day < today: day = dt.date(today.year + 1, mo, d)
+            return day, t.replace(m.group(0), " ")
+        except ValueError: pass
+    m = re.search(r"(?<!\d)(\d{1,2})[/\-.](\d{1,2})(?![\d/])", t)
+    if m:
+        try:
+            day = dt.date(today.year, int(m.group(2)), int(m.group(1)))
+            if day < today: day = dt.date(today.year + 1, day.month, day.day)
+            return day, t.replace(m.group(0), " ")
+        except ValueError: pass
+    m = re.search(r"(?<!\d)(\d{1,2})\s*(?:tarikh|tareekh|date)", t)
+    if m:
+        d = int(m.group(1))
+        try:
+            day = dt.date(today.year, today.month, d)
+            if day < today:
+                ny, nm = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+                day = dt.date(ny, nm, d)
+            return day, t.replace(m.group(0), " ")
+        except ValueError: pass
+    if _has(t, "parso", "parson", "day after tomorrow"):
+        return today + dt.timedelta(days=2), re.sub(r"parso|parson|day after tomorrow", " ", t)
+    for w, wd in WEEKDAYS.items():
+        if _has(t, w):
+            ahead = (wd - today.weekday()) % 7 or 7
+            return today + dt.timedelta(days=ahead), re.sub(r"(?<![a-z])" + w + r"(?![a-z])", " ", t)
+    return None, t
+
 def understand(text):
     """Turns everyday Hinglish/English into an action. Returns (action, number) or (None, None).
     Long messages are treated as ideas, so an idea that contains "ok" or "plan" is never mistaken for a command."""
@@ -1212,6 +1256,20 @@ def understand(text):
     today = _has(t, "aaj", "aj", "today", "todat", "tday")
     tomorrow = _has(t, "kal", "tomorrow", "tmrw")
     daily = _has(t, "roz", "rooz", "daily", "har din", "every day", "everyday", "per day", "rozana", "din me", "din mein")
+    # --- a range: "agle 5 din 3 post" / "next 5 days 3 posts"
+    m = re.search(r"(?:agle|next|aane wale)\s*(\d{1,2})\s*(?:din|days?)", t)
+    if m and words <= 10:
+        rest = t.replace(m.group(0), " ")
+        k = _number(rest) if _number(rest) is not None else (0 if _has(rest, *DAY_OFF) else None)
+        if k is not None: return "range", (int(m.group(1)), k)
+    # --- a specific day: "parso 3 post", "monday 2 post", "15 dec 4 post", "20/12 ko 1 post", "kal post nahi"
+    day, rest = parse_day(t)
+    if day and words <= 10 and (post or _number(rest) is not None or _has(rest, *DAY_OFF)):
+        k = _number(rest)
+        if k is None and _has(rest, *DAY_OFF): k = 0
+        if k is not None: return "date", (day, k)
+    if (tomorrow or today) and post and _has(t, *DAY_OFF) and words <= 6 and n is None:
+        return "date", ((dt.datetime.now(IST).date() + dt.timedelta(days=1 if tomorrow else 0)), 0)
     # --- settings first ("aaj 4 post kar do" = 4 posts today)
     if words <= 8 and n is not None:
         if post and today: return "today", n
@@ -1237,6 +1295,8 @@ def understand(text):
 
 HELP_TEXT = ("Just write normally 🙂\n\n"
              "📅 aaj 4 post · roz 2 post · kal 3 post\n"
+             "📅 parso 3 post · monday 2 post · 15 dec 4 post · agle 5 din 3 post\n"
+             "🛑 kal post nahi · sunday post nahi  (day off)\n"
              "➕ 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
              "✍️ Any idea in Hinglish → I make a card\n\n"
              "↩️ REPLY to a card with:\n"
@@ -1246,10 +1306,22 @@ HELP_TEXT = ("Just write normally 🙂\n\n"
 
 def set_day(day, n):
     st = load(SETTINGS_FILE, {}); st.setdefault("day_override", {})[day.isoformat()] = int(n)
-    st["day_override"] = dict(list(st["day_override"].items())[-30:]); save(SETTINGS_FILE, st)
+    st["day_override"] = dict(sorted(st["day_override"].items())[-90:]); save(SETTINGS_FILE, st)
 
 def do_setting(action, n):
     today = dt.datetime.now(IST).date()
+    if action == "date":
+        day, k = n
+        if not 0 <= k <= 25: return tg_text("Ek din mein 0 se 25 post tak rakh sakte ho.")
+        set_day(day, k)
+        name = "Aaj" if day == today else "Kal" if day == today + dt.timedelta(days=1) else day.strftime("%a %d %b")
+        return tg_text(f"👍 {name}: {k} post." if k else f"👍 {name}: koi post nahi (chhutti).")
+    if action == "range":
+        days, k = n
+        if not (1 <= days <= 60 and 0 <= k <= 25): return tg_text("1 se 60 din, aur 0 se 25 post roz tak.")
+        for i in range(1, days + 1): set_day(today + dt.timedelta(days=i), k)
+        last = (today + dt.timedelta(days=days)).strftime("%d %b")
+        return tg_text(f"👍 Agle {days} din ({last} tak): roz {k} post. Uske baad phir {post_limit()} roz.")
     if action == "today":
         set_day(today, n); return tg_text(f"👍 Aaj {n} post jayengi. Kal se phir {post_limit()} roz.")
     if action == "tomorrow":
@@ -1262,6 +1334,9 @@ def do_setting(action, n):
         n = max(1, min(50, n)); tg_text(f"👍 {n} naye cards bana raha hoon…")
         return threading.Thread(target=daily_run, args=(n,)).start()
     if action == "schedule":
+        days = "\n".join(f"• {(today + dt.timedelta(days=i)).strftime('%a %d %b')}: {posts_for(today + dt.timedelta(days=i))} post"
+                         for i in range(7))
+        tg_text("🗓 Agle 7 din:\n" + days)
         pl = plan()
         return tg_text("📅 Schedule:\n" + "\n".join(f"• {w}: {load(QUEUE_FILE, {})[k]['text'][:60]}" for k, w in pl[:25])
                        if pl else "Abhi kuch approve nahi hua. Cards pe ✅ Approve dabao.")
@@ -1377,6 +1452,8 @@ def telegram_loop():
                         if not act:   # you replied with your own words -> corrected new card
                             threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
                             continue
+                    if act in ("date", "range"):
+                        threading.Thread(target=do_setting, args=(act, n)).start(); continue
                     if act in ("today", "tomorrow", "perday", "more", "schedule", "status", "clear", "help"):
                         if act in ("today", "tomorrow", "perday", "more") and n is None:
                             tg_text("Kitni? Number ke saath likho, jaise: aaj 4 post"); continue

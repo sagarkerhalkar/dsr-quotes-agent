@@ -814,14 +814,27 @@ def token_watch():
             print("token check failed:", _hide(e), flush=True)
         time.sleep(24 * 3600)
 
-def make_reel_video(img_path):
+def make_reel_video(img_path, audio_path=None):
+    """The still card as a Reel. With audio_path, the song is MIXED INTO the video (soft fade in/out),
+    so the sound is part of the post itself and cannot go missing."""
     import subprocess, imageio_ffmpeg
     ff = imageio_ffmpeg.get_ffmpeg_exe()
     out = Path(img_path).with_suffix(".mp4")
-    cmd = [ff, "-y", "-loop", "1", "-i", str(img_path), "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-           "-t", E("REEL_SECONDS", "8"), "-vf", "scale=1080:1350,pad=1080:1920:0:285:black,format=yuv420p",
-           "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-           "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out)]
+    secs = float(E("REEL_SECONDS", "8"))
+    vf = "scale=1080:1350,pad=1080:1920:0:285:black,format=yuv420p"
+    if audio_path:
+        start = E("MUSIC_START", "0")   # seconds into the song where the Reel's music starts
+        af = (f"apad,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0.0, secs - 1.2)}:d=1.2,"
+              f"volume={E('MUSIC_VOLUME', '1.0')}")
+        cmd = [ff, "-y", "-loop", "1", "-i", str(img_path), "-ss", start, "-i", str(audio_path),
+               "-t", str(secs), "-vf", vf, "-af", af, "-map", "0:v", "-map", "1:a",
+               "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2", "-movflags", "+faststart", str(out)]
+    else:
+        cmd = [ff, "-y", "-loop", "1", "-i", str(img_path), "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+               "-t", str(secs), "-vf", vf,
+               "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out)]
     flags = 0x08000000 if os.name == "nt" else 0   # no pop-up window on Windows
     subprocess.run(cmd, check=True, capture_output=True, timeout=180, creationflags=flags)
     return out
@@ -960,6 +973,7 @@ def pick_music(quote, avoid=None):
         return {"audio_id": pick, "title": fav[pick].get("title", "?"), "display_artist": fav[pick].get("artist", ""),
                 "download_url": fav[pick].get("preview", "")}
     cands = [c for c in _music_cache["list"] if str(c["audio_id"]) != str(avoid) and str(c["audio_id"]) not in block]
+    cands = [c for c in cands if c.get("download_url")] or cands   # we need the file to mix it into the video
     judged = load(MUSIC_JUDGED, {})
     approved = [c for c in cands if judged.get(str(c["audio_id"])) is True]
     if approved:
@@ -984,21 +998,40 @@ def pick_music(quote, avoid=None):
     save(MUSIC_USED, (used + [str(choice["audio_id"])])[-200:])
     return choice
 
+def song_file(music):
+    """Download the chosen song. Instagram's links expire, so if the saved one fails, fetch a fresh one."""
+    out = OUT / f"song_{music['audio_id']}.m4a"
+    if out.exists() and out.stat().st_size > 20000: return out
+    urls = [music.get("download_url") or music.get("preview") or ""]
+    try:   # fresh link from Instagram for the same song
+        for a in search_music(f"{music.get('title','')} {music.get('display_artist', music.get('artist',''))}".strip()):
+            if str(a.get("audio_id")) == str(music["audio_id"]) and a.get("download_url"): urls.append(a["download_url"])
+    except Exception as e:
+        print("song link refresh failed:", _hide(e), flush=True)
+    for u in [x for x in urls if x]:
+        try:
+            r = requests.get(u, timeout=90)
+            if r.status_code == 200 and len(r.content) > 20000:
+                out.write_bytes(r.content); return out
+        except Exception as e:
+            print("song download failed:", _hide(e), flush=True)
+    raise RuntimeError(f"could not download the song '{music.get('title','?')}'")
+
 def post_reel(img_path, caption, quote, chosen=None, publish_it=True, step=lambda m: None):
     tok, ig, G = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), f"https://graph.facebook.com/{GV()}"
-    step("1/5 making the 8-second video")
-    try:
-        vid = make_reel_video(img_path)
-    except Exception as e:
-        raise RuntimeError(f"step 1 (making video) failed: {e}")
-    step("2/5 choosing the song")
+    step("1/5 choosing the song")
     music = chosen or pick_music(quote)
-    if not music: raise RuntimeError("step 2: Instagram returned no calm music to choose from")
+    if not music: raise RuntimeError("step 1: no approved instrumental song available")
     step(f"     song: {music.get('title','?')} - {music.get('display_artist', music.get('artist',''))}")
-    step("3/5 asking Instagram to create the Reel (with music)")
+    step("2/5 downloading the song and mixing it into the 8-second video")
+    try:
+        vid = make_reel_video(img_path, song_file(music))
+    except Exception as e:
+        raise RuntimeError(f"step 2 (song + video) failed: {_hide(e)}")
+    step("3/5 asking Instagram to create the Reel")
+    # The song is already inside the video. (Instagram ignored the API's music option, showing "Original audio".)
     data = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true",
-            "access_token": tok,
-            "audio_configuration": json.dumps({"audio_id": str(music["audio_id"]), "audio_volume": 100, "video_volume": 1})}
+            "access_token": tok}
     c = requests.post(f"{G}/{ig}/media", data=data).json()
     if "id" not in c: raise RuntimeError("step 3 (create Reel) refused by Instagram: " + str(c.get("error", {}).get("message", c)))
     step("4/5 uploading the video")
@@ -1029,7 +1062,8 @@ def publish(item, caption):
             ch = item.get("music")
             fav, _, _ = music_prefs()
             if ch and fav and str(ch.get("audio_id")) not in fav: ch = None   # use one of YOUR ⭐ songs instead
-            chosen = {"audio_id": ch["audio_id"], "title": ch["title"], "display_artist": ch["artist"]} if ch else None
+            chosen = {"audio_id": ch["audio_id"], "title": ch["title"], "display_artist": ch["artist"],
+                      "download_url": ch.get("preview", "")} if ch else None
             pid, m = post_reel(item["image"], caption, item["text"], chosen)
             return pid, f"as a Reel with music 🎵 {m.get('title', '?')} - {m.get('display_artist', '')}"
         except Exception as e:

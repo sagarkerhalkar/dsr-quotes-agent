@@ -1007,9 +1007,25 @@ def pick_my_song(avoid=None):
     return {"audio_id": choice, "title": Path(name).stem, "display_artist": "My music",
             "local": str(MY_MUSIC / name)}
 
+def all_my_songs():
+    """EVERY song you chose: your files + your saved Instagram songs + your ⭐ songs - one list."""
+    fav, block, _ = music_prefs()
+    songs = [{"audio_id": f"file:{f.name}", "title": f.stem, "display_artist": "My music", "local": str(f)}
+             for f in my_songs()]
+    songs += [{"audio_id": i, "title": v.get("title", "?"), "display_artist": v.get("artist", ""),
+               "download_url": v.get("preview", "")} for i, v in fav.items() if i not in block]
+    return songs
+
 def pick_music(quote, avoid=None):
-    mine = pick_my_song(avoid)
-    if mine: return mine   # you gave your own songs: use ONLY those
+    pool = all_my_songs()
+    if pool:   # use ALL your songs, one after another: every song gets a turn before any repeats
+        used = load(MUSIC_USED, [])
+        ids = [x["audio_id"] for x in pool]
+        choices = [i for i in ids if i != str(avoid)] or ids
+        last_used = {u: k for k, u in enumerate(used)}            # position of each song's latest use
+        pick = min(choices, key=lambda i: last_used.get(i, -1))    # never used first, then least recently used
+        save(MUSIC_USED, (used + [pick])[-500:])
+        return next(x for x in pool if x["audio_id"] == pick)
     fav, block, _ = music_prefs()
     if not fav and E("MUSIC_AUTO", "1") != "1":
         return None   # you haven't starred any songs yet: don't guess (set MUSIC_AUTO=1 to let it guess)
@@ -1539,6 +1555,14 @@ def telegram_loop():
                     tg_text("Instagram links mujhe khulte nahi 🙏 (Instagram apps ko audio nahi deta).\n"
                             "Song ka NAAM bhejo (jaise: song Interstellar) ya audio FILE bhejo 📎 - main use add kar dunga.")
                     continue
+                if t and not t.startswith("/") and not msg.get("reply_to_message") and _has(
+                        " " + t.lower() + " ", "songs dikhao", "gaane dikhao", "gane dikhao", "mere songs", "my songs",
+                        "song list", "songs list", "kitne song", "kitne gaane"):
+                    pool = all_my_songs()
+                    tg_text(f"🎵 Aapke {len(pool)} songs (sab baari-baari use honge):\n" +
+                            "\n".join(f"{i}. {x['title']} - {x['display_artist']}" for i, x in enumerate(pool, 1))
+                            if pool else "Abhi koi song nahi. Song file bhejo 📎 ya likho: song piano")
+                    continue
                 if t and not t.startswith("/") and not msg.get("reply_to_message") and is_approve_all(t):
                     threading.Thread(target=approve_all).start(); continue
                 if t and not t.startswith("/"):
@@ -1916,7 +1940,7 @@ color:#eee;padding:24px;max-width:1100px;margin:auto}} td{{padding:8px;border-bo
 button{{color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}}</style></head><body>
 <p><a href=/ style=color:#8ab4f8>← back</a></p>
 <h2>🎵 My music ({len(my_songs())})</h2>
-<p><b>Your own songs come first:</b> once you add even one, ONLY your songs are used (taking turns).
+<p><b>All your songs are used together:</b> these files + your saved Instagram songs + your ⭐ songs, one after another.
 Add the songs you saved on Instagram: send the audio file to the Telegram bot, or upload here.</p>
 <form method=post action=/mymusic_upload enctype=multipart/form-data><input type=hidden name=t value={PORTAL_TOKEN}>
 <input type=file name=files multiple accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg"> <button style='background:#1a7f37'>⬆️ Upload</button></form>

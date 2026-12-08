@@ -1805,6 +1805,33 @@ def cli_check():
     bad = [r for r in results if r[0] == "FAIL"]
     print("-" * 40 + ("\nALL GOOD!" if not bad else f"\n{len(bad)} problem(s) above - send them to Claude (keys are hidden)."))
 
+def cli_lastposts():
+    """Asks Instagram what the last posts really are: photo or Reel, and whether a song is attached."""
+    q = load(QUEUE_FILE, {})
+    posted = [v for v in q.values() if v.get("status") == "posted" and v.get("ig_media_id")][-5:]
+    print("\nYour last posts (as Instagram sees them)\n" + "-" * 40)
+    if not posted: return print("No posts found yet.")
+    for v in posted:
+        mid = v["ig_media_id"]
+        info = {}
+        for host, tok in (("graph.facebook.com", E("IG_MUSIC_TOKEN")), (E("IG_API_HOST", "graph.facebook.com"), E("IG_ACCESS_TOKEN"))):
+            if not tok: continue
+            try:
+                info = requests.get(f"https://{host}/{GV()}/{mid}", params={
+                    "fields": "media_type,media_product_type,permalink,timestamp", "access_token": tok}).json()
+                if "error" not in info: break
+            except Exception as e:
+                info = {"error": {"message": _hide(e)}}
+        kind = info.get("media_product_type") or info.get("media_type") or "?"
+        song = v.get("music", {}).get("title") if v.get("music") else None
+        print(f"* {v.get('posted_on','?')}  {v['text'][:50]}")
+        if "error" in info:
+            print(f"    could not check: {_hide(info['error'].get('message', info))}")
+        else:
+            print(f"    posted as: {'REEL (video)' if kind == 'REELS' else 'PHOTO - no music possible' if kind in ('IMAGE', 'FEED') else kind}"
+                  f"   song chosen: {song or 'none'}   {info.get('permalink', '')}")
+    print("-" * 40 + "\nIf it says PHOTO, the music part failed - run: python agent.py --reeltest")
+
 def cli_reeltest():
     """Goes through every step of a music Reel but does NOT publish anything."""
     print("\nMusic Reel test (nothing will be posted)\n" + "-" * 40, flush=True)
@@ -1843,7 +1870,8 @@ if __name__ == "__main__":
         elif cmd == "--exact":  add_to_queue(text, "computer"); print("Done - check Telegram.")
         elif cmd == "--status": cli_status()
         elif cmd == "--reeltest": cli_reeltest()
-        else: print("Use: --check | --reeltest | --run | --idea \"text\" | --exact \"text\" | --status")
+        elif cmd == "--lastposts": cli_lastposts()
+        else: print("Use: --check | --reeltest | --lastposts | --run | --idea \"text\" | --exact \"text\" | --status")
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()

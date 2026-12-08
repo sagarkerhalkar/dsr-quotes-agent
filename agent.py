@@ -62,6 +62,7 @@ def add_to_queue(text, source):
         q[qid] = {"text": text, "source": source, "image": str(path), "status": "pending",
                   "made_at": dt.datetime.now(IST).isoformat()}
         save(QUEUE_FILE, q)
+    attach_caption(qid, text)
     attach_music(qid, text)
     send_preview(qid, text, path, source)
     return qid
@@ -516,12 +517,15 @@ def _daily_run():
 def send_preview(qid, text, path, source):
     m = load(QUEUE_FILE, {}).get(qid, {}).get("music")
     song = (f"\n🎵 Music: {m['title']} - {m['artist']}" + (f"\n▶️ Listen: {m['preview']}" if m.get("preview") else "")) if m else ""
-    cap = f"New post for approval\n\n\"{text}\"\n{song}\n\nSource: {source}\nID: {qid}"
+    it = load(QUEUE_FILE, {}).get(qid, {})
+    capt = f"\n\n✍️ Caption:\n{full_caption(it)}" if it.get("caption") else ""
+    cap = f"New post for approval\n\n\"{text}\"{capt}\n{song}\n\nSource: {source}\nID: {qid}"
     if E("TELEGRAM_BOT_TOKEN"):
         kb = {"inline_keyboard": [[{"text": "✅ Post", "callback_data": f"ok:{qid}"},
                                    {"text": "🔄 Change", "callback_data": f"re:{qid}"},
                                    {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]
-              + ([[{"text": "🎵 Change music", "callback_data": f"mu:{qid}"}]] if m else [])}
+              + [[{"text": "✍️ New caption", "callback_data": f"cp:{qid}"}]
+                 + ([{"text": "🎵 Change music", "callback_data": f"mu:{qid}"}] if m else [])]}
         try:
             with open(path, "rb") as f:
                 r = requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap[:1000],
@@ -604,6 +608,47 @@ def star_song(i):
     if i in block: block.remove(i)
     save(MUSIC_PREFS, p)
     tg_text(f"⭐ Saved: {a.get('title','?')}. Only your ⭐ songs are used now ({len(fav)} in total). /mysongs to see them.")
+
+# ---------------------------------------------------------------- captions
+HASHTAGS = lambda: E("HASHTAGS", "#DSR #TeamDSR #DigrajSinghRajput #feed #Motivation")
+
+CAPTION_PROMPT = """{voice}
+TASK: Write the Instagram CAPTION for this quote post. The quote is already on the image:
+"{quote}"
+The caption goes one step deeper into the SAME thought, in Digraj sir's voice, talking to the student:
+- 2 to 4 short sentences, max 60 words. Plain, warm, sharp English with perfect grammar.
+- Do not repeat the quote word for word. Add the reason, a real student moment, or what to do today.
+- End with ONE short line that invites action or reflection (e.g. a question, "Save this for exam week.").
+- No hashtags, no emojis, no quotation marks around the caption.
+Return ONLY the caption text."""
+
+FALLBACK_CAPTIONS = [
+    "Read it once more, slowly. Then do the one thing you have been postponing since morning.",
+    "Most students already know this. Very few act on it today. Be one of the few.",
+    "Save this for the day you feel like giving up. You will need it.",
+    "Send this to the friend who is studying with you for the same dream.",
+]
+
+def write_caption(quote):
+    if has_ai():
+        try:
+            c = ai(CAPTION_PROMPT.format(voice=voice_now(), quote=quote), max_tokens=400, strong=True).strip()
+            c = c.strip('"').replace("#", "").strip()
+            fixed = polish([c], keep_all=True)
+            c = (fixed[0] if fixed else c).strip()
+            if 20 <= len(c) <= 600 and "{" not in c: return c
+        except Exception as e:
+            print("caption failed, using a ready one:", str(e)[:120], flush=True)
+    return FALLBACK_CAPTIONS[sum(map(ord, quote)) % len(FALLBACK_CAPTIONS)]
+
+def full_caption(item):
+    return f"{item.get('caption') or ''}\n\n{HASHTAGS()}".strip()
+
+def attach_caption(qid, text):
+    c = write_caption(text)
+    with lock:
+        q = load(QUEUE_FILE, {}); q[qid]["caption"] = c; save(QUEUE_FILE, q)
+    return c
 
 def resend_one(qid):
     v = load(QUEUE_FILE, {}).get(qid)
@@ -955,6 +1000,9 @@ def handle_decision(data, who):
         item = q.get(qid)
         if not item or item["status"] != "pending":
             return notify(f"{qid}: already handled or not found.")
+        if action == "cp":
+            threading.Thread(target=lambda: (attach_caption(qid, item["text"]), resend_one(qid))).start()
+            return
         if action == "mu":
             cur = (item.get("music") or {}).get("audio_id")
             if item.get("music"): remember_song("disliked", item["music"])
@@ -993,7 +1041,7 @@ def handle_decision(data, who):
         add_to_queue(new, f"New version of {qid} ({who})")
         return
     try:
-        caption = item["text"] + "\n\n" + E("IG_CAPTION_SUFFIX", "")
+        caption = full_caption(item) if item.get("caption") else (item["text"] + "\n\n" + HASHTAGS())
         pid, how = publish(item, caption.strip())
         with lock:
             q = load(QUEUE_FILE, {}); q[qid]["status"] = "posted"; q[qid]["ig_media_id"] = pid
@@ -1149,6 +1197,11 @@ def portal():
     cards = "".join(
         f"<div class=card><label style='float:right;font-size:13px'><input type=checkbox name=ids value='{k}' form=clearform> select</label>"
         f"<img src='/img/{k}'><p>{escape(v['text'])}</p><small>{escape(v.get('source',''))}</small><br>"
+        f"<form method=post action=/caption><input type=hidden name=t value={T}><input type=hidden name=id value={k}>"
+        f"<small>✍️ Caption (you can edit it):</small><textarea name=caption rows=5 style='width:100%;background:#222;color:#eee;"
+        f"border:1px solid #444;border-radius:6px;padding:6px'>{escape(v.get('caption',''))}</textarea>"
+        f"<small style='color:#8ab4f8'>{escape(HASHTAGS())}</small><br><button style='background:#555'>💾 Save caption</button></form>"
+        f"{btn(k,'cp','✍️ New caption','#0969da')}<br><br>"
         + (f"<p>🎵 <b>{escape(v['music']['title'])}</b> - {escape(v['music']['artist'])}</p>"
            + (f"<audio controls preload=none data-max='{E("REEL_SECONDS","8")}' src='{escape(v['music']['preview'])}' style='width:100%'></audio><br><small>Plays the {E("REEL_SECONDS","8")} seconds used in the post</small>" if v['music'].get('preview') else "")
            + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else
@@ -1205,7 +1258,8 @@ def portal_act():
     if not _check(): return "expired page, go back and refresh", 403
     data = request.form.get("a", "")
     threading.Thread(target=handle_decision, args=(data, "web portal")).start()
-    _flash["msg"] = {"mu": "Picking a different song… refresh in a few seconds.",
+    _flash["msg"] = {"cp": "Writing a new caption… refresh in a few seconds.",
+                     "mu": "Picking a different song… refresh in a few seconds.",
                      "ok": "Posting to Instagram… a Reel with music takes 1-3 minutes, then refresh.", "re": "Making a new version… refresh in a few seconds.",
                      "no": "Rejected."}.get(data.split(":")[0], "Done.")
     time.sleep(1.5); return redirect("/")
@@ -1330,6 +1384,16 @@ def portal_clear():
             _flash["msg"] = "Tick the 'select' box on the cards you want to delete first."; return redirect("/")
         n = clear_cards(ids)
     _flash["msg"] = f"🗑 Deleted {n} card(s)."
+    return redirect("/")
+
+@app.post("/caption")
+def portal_caption():
+    if not _check(): return "expired page, go back and refresh", 403
+    k, c = request.form.get("id", ""), request.form.get("caption", "").replace("#", "").strip()
+    with lock:
+        q = load(QUEUE_FILE, {})
+        if k in q and c:
+            q[k]["caption"] = c; save(QUEUE_FILE, q); _flash["msg"] = "💾 Caption saved."
     return redirect("/")
 
 @app.post("/limit")

@@ -777,26 +777,40 @@ def pick_music(quote, avoid=None):
     save(MUSIC_USED, (used + [str(choice["audio_id"])])[-200:])
     return choice
 
-def post_reel(img_path, caption, quote, chosen=None):
+def post_reel(img_path, caption, quote, chosen=None, publish_it=True, step=lambda m: None):
     tok, ig, G = E("IG_MUSIC_TOKEN"), E("IG_USER_ID"), f"https://graph.facebook.com/{GV()}"
-    vid = make_reel_video(img_path)
+    step("1/5 making the 8-second video")
+    try:
+        vid = make_reel_video(img_path)
+    except Exception as e:
+        raise RuntimeError(f"step 1 (making video) failed: {e}")
+    step("2/5 choosing the song")
     music = chosen or pick_music(quote)
-    if not music: raise RuntimeError("Instagram returned no music to choose from")
+    if not music: raise RuntimeError("step 2: Instagram returned no calm music to choose from")
+    step(f"     song: {music.get('title','?')} - {music.get('display_artist', music.get('artist',''))}")
+    step("3/5 asking Instagram to create the Reel (with music)")
     data = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true",
             "access_token": tok,
             "audio_configuration": json.dumps({"audio_id": str(music["audio_id"]), "audio_volume": 100, "video_volume": 1})}
     c = requests.post(f"{G}/{ig}/media", data=data).json()
-    if "id" not in c: raise RuntimeError(c.get("error", {}).get("message", c))
+    if "id" not in c: raise RuntimeError("step 3 (create Reel) refused by Instagram: " + str(c.get("error", {}).get("message", c)))
+    step("4/5 uploading the video")
     up_url = c.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{GV()}/{c['id']}"
     with open(vid, "rb") as f:
         u = requests.post(up_url, headers={"Authorization": f"OAuth {tok}", "offset": "0",
                                            "file_size": str(vid.stat().st_size)}, data=f, timeout=300)
-    if u.status_code >= 400: raise RuntimeError(f"video upload failed: {u.text[:200]}")
+    if u.status_code >= 400: raise RuntimeError(f"step 4 (video upload) failed: {u.text[:200]}")
+    step("5/5 waiting for Instagram to process it (up to 5 min)")
     for _ in range(60):  # wait up to ~5 minutes for Instagram to process the video
         st = requests.get(f"{G}/{c['id']}", params={"fields": "status_code,status", "access_token": tok}).json()
         if st.get("status_code") == "FINISHED": break
-        if st.get("status_code") == "ERROR": raise RuntimeError(f"Instagram could not process the video: {st.get('status')}")
+        if st.get("status_code") == "ERROR": raise RuntimeError(f"step 5: Instagram could not process the video: {st.get('status')}")
+        if "error" in st: raise RuntimeError("step 5: " + str(st["error"].get("message", st)))
         time.sleep(5)
+    else:
+        raise RuntimeError("step 5: Instagram did not finish processing in 5 minutes")
+    if not publish_it:
+        return None, music
     p = requests.post(f"{G}/{ig}/media_publish", data={"creation_id": c["id"], "access_token": tok}).json()
     if "id" not in p: raise RuntimeError(p.get("error", {}).get("message", p))
     return p["id"], music
@@ -1214,6 +1228,18 @@ def cli_check():
     bad = [r for r in results if r[0] == "FAIL"]
     print("-" * 40 + ("\nALL GOOD!" if not bad else f"\n{len(bad)} problem(s) above - send them to Claude (keys are hidden)."))
 
+def cli_reeltest():
+    """Goes through every step of a music Reel but does NOT publish anything."""
+    print("\nMusic Reel test (nothing will be posted)\n" + "-" * 40, flush=True)
+    if not music_on():
+        return print("No IG_MUSIC_TOKEN in .env - posts go out as photos without music.")
+    p = OUT / "_reeltest.jpg"; render("Music test - this is not posted.", p)
+    try:
+        post_reel(p, "test", "Music test", publish_it=False, step=lambda m: print("  " + m, flush=True))
+        print("-" * 40 + "\nALL STEPS OK - music Reels should work. Nothing was posted.")
+    except Exception as e:
+        print("-" * 40 + "\nFAILED: " + _hide(e) + "\nSend this message to Claude.")
+
 def cli_status():
     q = load(QUEUE_FILE, {})
     for st in ("pending", "posted", "rejected", "changed"):
@@ -1233,7 +1259,8 @@ if __name__ == "__main__":
         elif cmd == "--idea":   from_hinglish(text, "computer"); print("Done - check Telegram.")
         elif cmd == "--exact":  add_to_queue(text, "computer"); print("Done - check Telegram.")
         elif cmd == "--status": cli_status()
-        else: print("Use: --check | --run | --idea \"text\" | --exact \"text\" | --status")
+        elif cmd == "--reeltest": cli_reeltest()
+        else: print("Use: --check | --reeltest | --run | --idea \"text\" | --exact \"text\" | --status")
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()

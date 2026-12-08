@@ -533,6 +533,12 @@ def send_preview(qid, text, path, source):
                                   "reply_markup": json.dumps(kb)}, files={"photo": f}).json()
             if not r.get("ok"): raise RuntimeError(r.get("description", r))
             print("telegram: sent card", qid, flush=True)
+            with lock:
+                q2 = load(QUEUE_FILE, {})
+                if qid in q2:
+                    q2[qid]["tg_msg"] = r["result"]["message_id"]
+                    q2[qid]["tg_msgs"] = (q2[qid].get("tg_msgs", []) + [r["result"]["message_id"]])[-20:]
+                    save(QUEUE_FILE, q2)
         except Exception as e:
             print("TELEGRAM SEND FAILED for card", qid, ":", _hide(e), flush=True)
     if E("WHATSAPP_TOKEN"):
@@ -1107,6 +1113,139 @@ def handle_decision(data, who):
             q[qid]["status"] = back; q[qid].pop("_force", None); save(QUEUE_FILE, q)
         notify(f"⚠️ Instagram post failed for {qid}: {_hide(e)}" + (" It stays in the queue." if item.get("_force") else ""))
 
+# ---------------------------------------------------------------- plain Hinglish / English commands
+NUM_WORDS = {"ek": 1, "one": 1, "do": 2, "two": 2, "teen": 3, "three": 3, "char": 4, "chaar": 4, "four": 4,
+             "paanch": 5, "panch": 5, "five": 5, "chhe": 6, "che": 6, "six": 6, "saat": 7, "seven": 7,
+             "aath": 8, "eight": 8, "nau": 9, "nine": 9, "das": 10, "dus": 10, "ten": 10, "bees": 20, "twenty": 20,
+             "tees": 30, "thirty": 30, "chalis": 40, "forty": 40, "pachas": 50, "fifty": 50}
+
+def _has(t, *words):
+    return any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", t) for w in words)
+
+def _number(t):
+    m = re.search(r"\d+", t)
+    if m: return int(m.group())
+    for w, n in NUM_WORDS.items():
+        if _has(t, w): return n
+    return None
+
+def understand(text):
+    """Turns everyday Hinglish/English into an action. Returns (action, number) or (None, None).
+    Long messages are treated as ideas, so an idea that contains "ok" or "plan" is never mistaken for a command."""
+    t = " " + text.lower().strip() + " "
+    words = len(t.split())
+    n = _number(t.replace(" kar do", " ").replace(" kr do", " ").replace(" de do", " "))
+    post = _has(t, "post", "posts", "posting", "pos", "pots")
+    today = _has(t, "aaj", "aj", "today", "todat", "tday")
+    tomorrow = _has(t, "kal", "tomorrow", "tmrw")
+    daily = _has(t, "roz", "rooz", "daily", "har din", "every day", "everyday", "per day", "rozana", "din me", "din mein")
+    # --- settings first ("aaj 4 post kar do" = 4 posts today)
+    if words <= 8 and n is not None:
+        if post and today: return "today", n
+        if post and tomorrow: return "tomorrow", n
+        if daily: return "perday", n
+        if today and words <= 4: return "today", n          # "aaj 4", "today 4"
+        if tomorrow and words <= 4: return "tomorrow", n
+        if _has(t, "aur", "more", "banao", "bana", "generate", "naye", "new", "card", "cards"): return "more", n
+    if words > 6: return None, None          # longer text = an idea for a new card
+    # --- card actions (used when you reply to a card)
+    if _has(t, "caption", "capshan", "captn", "capchon", "kapshan", "captun"): return "cp", None
+    if _has(t, "song", "music", "gaana", "gana", "gaane", "sangeet", "audio"): return "mu", None
+    if _has(t, "abhi post", "post now", "turant", "abhi daalo", "abhi dalo", "abhi bhejo"): return "now", None
+    if _has(t, "reject", "hatao", "hata do", "nahi chahiye", "nahin chahiye", "delete", "mat dalo", "bekar", "no", "nahi"): return "no", None
+    if _has(t, "quote", "line", "thought", "badlo", "dusra", "doosra", "naya"): return "re", None
+    if _has(t, "approve", "ok", "okay", "haan", "han", "yes", "theek", "thik", "sahi", "done", "perfect",
+            "post kar do", "daal do", "dal do", "accha", "acha", "badhiya", "best"): return "ok", None
+    if _has(t, "schedule", "kab post", "kab jayega", "kab jayegi", "list", "plan"): return "schedule", None
+    if _has(t, "status", "kitne", "how many"): return "status", None
+    if _has(t, "clear", "sab hatao", "sab delete"): return "clear", None
+    if _has(t, "help", "madad", "menu"): return "help", None
+    return None, None
+
+HELP_TEXT = ("Just write normally 🙂\n\n"
+             "📅 aaj 4 post · roz 2 post · kal 3 post\n"
+             "➕ 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
+             "✍️ Any idea in Hinglish → I make a card\n\n"
+             "↩️ REPLY to a card with:\n"
+             "ok / approve · abhi post karo · caption change karo · gaana badlo · quote badlo · hatao\n"
+             "✍️ caption short aur emotional karo  (only the caption changes)\n"
+             "✍️ caption: your own words  (used exactly)")
+
+def set_day(day, n):
+    st = load(SETTINGS_FILE, {}); st.setdefault("day_override", {})[day.isoformat()] = int(n)
+    st["day_override"] = dict(list(st["day_override"].items())[-30:]); save(SETTINGS_FILE, st)
+
+def do_setting(action, n):
+    today = dt.datetime.now(IST).date()
+    if action == "today":
+        set_day(today, n); return tg_text(f"👍 Aaj {n} post jayengi. Kal se phir {post_limit()} roz.")
+    if action == "tomorrow":
+        set_day(today + dt.timedelta(days=1), n); return tg_text(f"👍 Kal {n} post jayengi.")
+    if action == "perday":
+        if not 1 <= n <= 25: return tg_text("Roz 1 se 25 post tak rakh sakte ho.")
+        st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(n); save(SETTINGS_FILE, st)
+        return tg_text(f"👍 Ab roz {n} post jayengi (pehli {E('POST_TIME','08:00')} baje).")
+    if action == "more":
+        n = max(1, min(50, n)); tg_text(f"👍 {n} naye cards bana raha hoon…")
+        return threading.Thread(target=daily_run, args=(n,)).start()
+    if action == "schedule":
+        pl = plan()
+        return tg_text("📅 Schedule:\n" + "\n".join(f"• {w}: {load(QUEUE_FILE, {})[k]['text'][:60]}" for k, w in pl[:25])
+                       if pl else "Abhi kuch approve nahi hua. Cards pe ✅ Approve dabao.")
+    if action == "status":
+        q = load(QUEUE_FILE, {})
+        return tg_text(f"📊 Aaj post hui: {posted_on(today)} / {posts_for(today)}\n"
+                       f"📅 Schedule mein: {sum(1 for x in q.values() if x.get('status') == 'scheduled')}\n"
+                       f"⏳ Aapke approval ka intezaar: {sum(1 for x in q.values() if x.get('status') == 'pending')}")
+    if action == "clear":
+        return tg_text(f"🗑 {clear_cards()} waiting card(s) hata diye.")
+    if action == "help":
+        return tg_text(HELP_TEXT)
+
+CAPTION_WORDS = ("caption", "capshan", "captn", "capchon", "kapshan", "captun", "caption:")
+
+CAPTION_EDIT_PROMPT = """{voice}
+Rewrite this Instagram caption for the quote "{quote}".
+Current caption: {caption}
+The founder's instruction (may be Hinglish): "{instruction}"
+Follow the instruction exactly. Keep the SAME thought and quote. One paragraph, simple to medium English,
+perfect grammar, no hashtags, no emojis. Return ONLY the new caption."""
+
+def caption_reply(qid, text):
+    """A reply to a card that talks about the caption changes ONLY the caption - never the thought."""
+    q = load(QUEUE_FILE, {}); item = q.get(qid)
+    if not item: return tg_text("Yeh card ab nahi mila.")
+    raw = text.strip()
+    low = raw.lower()
+    if low.startswith("caption:") or low.startswith("caption -"):   # your own words, used exactly
+        new = raw.split(":", 1)[1].strip() if ":" in raw else raw.split("-", 1)[1].strip()
+        new = (polish([new], keep_all=True) or [new])[0]
+    elif len(low.split()) <= 4:                                       # "caption change karo" -> a fresh caption
+        return handle_decision(f"cp:{qid}", "Telegram")
+    else:                                                             # "caption short aur emotional karo"
+        try:
+            new = clean_line(ai(CAPTION_EDIT_PROMPT.format(voice=voice_now(), quote=item["text"],
+                             caption=item.get("caption", ""), instruction=raw), max_tokens=600, strong=True)) \
+                  if has_ai() else None
+        except Exception as e:
+            print("caption edit failed:", _hide(e), flush=True); new = None
+        if not new: return tg_text("⏳ AI abhi busy hai. Thodi der baad phir bolo, ya 'caption: apne words' likho.")
+    remember_caption("disliked", item.get("caption", ""))
+    with lock:
+        q = load(QUEUE_FILE, {}); q[qid]["caption"] = new.replace("#", "").strip(); save(QUEUE_FILE, q)
+    remember_caption("liked", new)
+    resend_one(qid)
+
+def card_for_reply(msg):
+    rep_to = msg.get("reply_to_message") or {}
+    rid = rep_to.get("message_id")
+    if not rid: return None
+    q = load(QUEUE_FILE, {})
+    for k, v in q.items():   # any message of that card, old or new
+        if v.get("tg_msg") == rid or rid in v.get("tg_msgs", []): return k
+    m = re.search(r"ID:\s*([0-9a-f]{8})", rep_to.get("caption") or rep_to.get("text") or "")
+    return m.group(1) if m and m.group(1) in q else None
+
 # ---------------------------------------------------------------- Telegram listener (long polling)
 def telegram_loop():
     offset = 0
@@ -1129,10 +1268,24 @@ def telegram_loop():
                 msg = u.get("message", {})
                 if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
                 t = msg.get("text", "")
-                if msg.get("reply_to_message") and t and not t.startswith("/"):
-                    # you replied to a preview with your own words -> corrected new card(s)
-                    threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
-                    continue
+                if t and not t.startswith("/"):
+                    act, n = understand(t)
+                    if msg.get("reply_to_message"):
+                        k = card_for_reply(msg)
+                        if k and _has(" " + t.lower() + " ", *CAPTION_WORDS):   # only the caption changes
+                            threading.Thread(target=caption_reply, args=(k, t)).start(); continue
+                        if k and act in ("cp", "mu", "now", "no", "re", "ok"):
+                            threading.Thread(target=handle_decision, args=(f"{act}:{k}", "Telegram")).start()
+                            continue
+                        if not act:   # you replied with your own words -> corrected new card
+                            threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
+                            continue
+                    if act in ("today", "tomorrow", "perday", "more", "schedule", "status", "clear", "help"):
+                        if act in ("today", "tomorrow", "perday", "more") and n is None:
+                            tg_text("Kitni? Number ke saath likho, jaise: aaj 4 post"); continue
+                        threading.Thread(target=do_setting, args=(act, n)).start(); continue
+                    if act in ("cp", "mu", "now", "no", "re", "ok"):
+                        tg_text("Kis card ke liye? Us card pe ↩️ REPLY karke likho (card pe swipe karo)."); continue
                 if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
                 elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
                 elif t.startswith("/run"): threading.Thread(target=daily_run).start()
@@ -1175,6 +1328,8 @@ def telegram_loop():
                 elif t and not t.startswith("/"):  # any normal message = an idea
                     threading.Thread(target=from_hinglish, args=(t.strip(), "Telegram")).start()
                 elif t.startswith("/start") or t.startswith("/help"):
+                    tg_text(HELP_TEXT)
+                elif False:
                     tg_text("✍️ Just type any idea in Hinglish (mistakes are fine) – I fix it and send English + Hindi cards\n"
                             "↩️ Reply to any preview with your words – I make a corrected new card\n"
                             "/quote <idea> – same as typing an idea\n"

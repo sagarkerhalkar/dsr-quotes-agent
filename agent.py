@@ -581,6 +581,30 @@ def tg_text(msg):
     except Exception as e:
         err = _hide(e); print("TELEGRAM MESSAGE FAILED:", err, flush=True); return False, err
 
+_song_results = {}
+
+def tg_song_search(query):
+    try:
+        res = search_music(query)[:6]
+    except Exception as e:
+        return tg_text("Music search failed: " + _hide(e)[:200])
+    if not res: return tg_text(f"No songs found for \"{query}\". Try another name or artist.")
+    for a in res:
+        i = str(a["audio_id"]); _song_results[i] = a
+        listen = f"\n▶️ {a['download_url']}" if a.get("download_url") else ""
+        kb = {"inline_keyboard": [[{"text": "⭐ Use this song", "callback_data": f"sf:{i}"}]]}
+        requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "reply_markup": json.dumps(kb),
+                      "text": f"🎵 {a.get('title','?')} - {a.get('display_artist','')}{listen}"})
+
+def star_song(i):
+    a = _song_results.get(i)
+    if not a: return tg_text("Please search again (/song name) and tap ⭐.")
+    fav, block, p = music_prefs()
+    fav[i] = {"title": a.get("title", ""), "artist": a.get("display_artist", ""), "preview": a.get("download_url") or ""}
+    if i in block: block.remove(i)
+    save(MUSIC_PREFS, p)
+    tg_text(f"⭐ Saved: {a.get('title','?')}. Only your ⭐ songs are used now ({len(fav)} in total). /mysongs to see them.")
+
 def resend_one(qid):
     v = load(QUEUE_FILE, {}).get(qid)
     if v and v.get("status") == "pending":
@@ -788,10 +812,12 @@ def music_prefs():
     return p.setdefault("fav", {}), p.setdefault("block", []), p
 
 def pick_music(quote, avoid=None):
+    fav, block, _ = music_prefs()
+    if not fav and E("MUSIC_AUTO", "0") != "1":
+        return None   # you haven't starred any songs yet: don't guess (set MUSIC_AUTO=1 to let it guess)
     if time.time() - _music_cache["t"] > 1800 or not _music_cache["list"]:
         _music_cache.update(t=time.time(), list=music_candidates())
-    fav, block, _ = music_prefs()
-    if len(fav) >= 3:   # you approved at least 3 songs: use ONLY your ⭐ songs, least recently used first
+    if len(fav) >= 1:   # you chose songs: use ONLY your ⭐ songs, least recently used first
         used = load(MUSIC_USED, [])
         ids = [i for i in fav if i != str(avoid)] or list(fav)
         ids.sort(key=lambda i: used[::-1].index(i) if i in used else 10**6, reverse=True)
@@ -860,6 +886,8 @@ def publish(item, caption):
     if music_on():
         try:
             ch = item.get("music")
+            fav, _, _ = music_prefs()
+            if ch and fav and str(ch.get("audio_id")) not in fav: ch = None   # use one of YOUR ⭐ songs instead
             chosen = {"audio_id": ch["audio_id"], "title": ch["title"], "display_artist": ch["artist"]} if ch else None
             pid, m = post_reel(item["image"], caption, item["text"], chosen)
             return pid, f"as a Reel with music 🎵 {m.get('title', '?')} - {m.get('display_artist', '')}"
@@ -881,6 +909,9 @@ def handle_decision(data, who):
             threading.Thread(target=lambda: (attach_music(qid, item["text"], avoid=cur),
                                              resend_one(qid))).start()
             return
+        if action == "ok" and music_on() and not music_prefs()[0] and E("MUSIC_AUTO", "0") != "1":
+            return notify("🎵 Choose your music first: open the 🎵 music library in the portal (or send /song piano), "
+                          "tap ⭐ on songs you like, then tap ✅ Post again. The card is still waiting.")
         if action == "ok":
             today = dt.datetime.now(IST).date().isoformat()
             done = sum(1 for x in q.values() if x.get("posted_on") == today)
@@ -939,7 +970,10 @@ def telegram_loop():
                     cq = u["callback_query"]
                     if str(cq["message"]["chat"]["id"]) != str(E("TELEGRAM_CHAT_ID")): continue
                     requests.post(f"{TG}/answerCallbackQuery", data={"callback_query_id": cq["id"]})
-                    handle_decision(cq["data"], "Telegram")
+                    if cq["data"].startswith("sf:"):
+                        star_song(cq["data"][3:])
+                    else:
+                        handle_decision(cq["data"], "Telegram")
                 msg = u.get("message", {})
                 if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
                 t = msg.get("text", "")
@@ -957,6 +991,14 @@ def telegram_loop():
                         tg_text(f"👍 Now up to {parts[1]} posts per day.")
                     else:
                         tg_text(f"Current limit: {post_limit()} posts per day. Change it like: /limit 5")
+                elif t.startswith("/song "):
+                    threading.Thread(target=tg_song_search, args=(t[6:].strip(),)).start()
+                elif t.startswith("/mysongs"):
+                    fav, _, _ = music_prefs()
+                    tg_text("⭐ Your songs:\n" + "\n".join(f"• {v.get('title','?')} - {v.get('artist','')}" for v in fav.values())
+                            if fav else "No ⭐ songs yet. Search with: /song Interstellar")
+                elif t.strip() == "/clear":
+                    tg_text(f"🗑 Deleted {clear_cards()} waiting card(s). Old messages above won't work anymore.")
                 elif t.startswith("/cards"):
                     n = resend_pending_to_telegram()
                     tg_text(f"📬 Sent {n} waiting card(s)." if n else "No cards waiting. Send /run to make some.")
@@ -973,6 +1015,8 @@ def telegram_loop():
                             "/quote <idea> – same as typing an idea\n"
                             "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
                             "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n/cards – send me all waiting cards again\n"
+                            "/clear – delete all waiting cards\n"
+                            "/song Interstellar – find a song and ⭐ it\n/mysongs – your ⭐ songs\n"
                             "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
         except requests.exceptions.ReadTimeout:
             pass  # normal: no new Telegram messages in the last minute
@@ -1051,10 +1095,13 @@ def portal():
         return (f"<form method=post action=/act style='display:inline'><input type=hidden name=t value={T}>"
                 f"<input type=hidden name=a value={act}:{qid}><button style='background:{color}'>{label}</button></form>")
     cards = "".join(
-        f"<div class=card><img src='/img/{k}'><p>{escape(v['text'])}</p><small>{escape(v.get('source',''))}</small><br>"
+        f"<div class=card><label style='float:right;font-size:13px'><input type=checkbox name=ids value='{k}' form=clearform> select</label>"
+        f"<img src='/img/{k}'><p>{escape(v['text'])}</p><small>{escape(v.get('source',''))}</small><br>"
         + (f"<p>🎵 <b>{escape(v['music']['title'])}</b> - {escape(v['music']['artist'])}</p>"
            + (f"<audio controls preload=none data-max='{E("REEL_SECONDS","8")}' src='{escape(v['music']['preview'])}' style='width:100%'></audio><br><small>Plays the {E("REEL_SECONDS","8")} seconds used in the post</small>" if v['music'].get('preview') else "")
-           + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else "")
+           + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else
+           ("<p>🎵 <i>No song yet - <a href=/music style='color:#8ab4f8'>⭐ choose your songs</a>, then click 🎵 below.</i></p>"
+            + f"{btn(k,'mu','🎵 Add my song','#6639ba')}<br><br>" if music_on() else ""))
         + f"{btn(k,'ok','✅ Post','#1a7f37')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
         for k, v in pending) or "<p>No cards waiting. Make some below 👇</p>"
     done = "".join(f"<li>{escape(v['text'][:90])} <small>({v.get('posted_on','')})</small></li>" for k, v in posted)
@@ -1071,7 +1118,12 @@ input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;
 <h2>DSR Quotes Agent</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
 <table>{rows}</table>
 {(f"<p class=msg>⏳ Making samples… {escape(PROGRESS['step'])} (cards appear one by one, page refreshes every 10 s)</p>") if PROGRESS["busy"] else ""}
-<h3>Waiting for approval ({len(pending)})</h3>{cards}
+<h3>Waiting for approval ({len(pending)})</h3>
+{(f"<form id=clearform method=post action=/clear><input type=hidden name=t value={T}>"
+  f"<button name=what value=selected style='background:#6e7681'>🗑 Delete selected</button> "
+  f"<button name=what value=all style='background:#a40e26' onclick=\"return confirm('Delete ALL {len(pending)} waiting cards?')\">🗑 Clear all waiting cards</button>"
+  f" <small>(deleting is not the same as ❌ Reject: it doesn't teach the agent anything)</small></form>") if pending else ""}
+{cards}
 <h3>Make new cards</h3>
 {form("idea", "<input type=text name=text placeholder='Your idea in Hinglish (mistakes OK) → English + Hindi cards'> <button style='background:#0969da'>✍️ Make cards</button></form>")}<br>
 {form("exact", "<input type=text name=text placeholder='Exact words (no AI changes)'> <button style='background:#0969da'>📝 Make card</button></form>")}<br>
@@ -1126,12 +1178,24 @@ def portal_run():
     threading.Thread(target=daily_run).start()
     _flash["msg"] = "Making today's samples… refresh in ~30 seconds."; time.sleep(1.5); return redirect("/")
 
+def search_music(query):
+    """Search Instagram's music by song name or artist - no filtering, you decide."""
+    r = requests.get(f"https://graph.facebook.com/{GV()}/ig_audio", params={
+        "audio_type": "music", "user_id": E("IG_USER_ID"), "access_token": E("IG_MUSIC_TOKEN"),
+        "search_query": query}).json()
+    if "error" in r: raise RuntimeError(r["error"].get("message", r))
+    return [a for a in r.get("audio", r.get("data", [])) if a.get("audio_id")]
+
 @app.get("/music")
 def music_page():
     if not music_on(): return "Music is not set up (no IG_MUSIC_TOKEN).", 200
     fav, block, _ = music_prefs()
+    q = request.args.get("q", "").strip()
     try:
-        _music_cache.update(t=time.time(), list=music_candidates())
+        if q:
+            results = search_music(q)
+        else:
+            _music_cache.update(t=time.time(), list=music_candidates()); results = _music_cache["list"]
     except Exception as e:
         return f"Could not load music from Instagram: {escape(_hide(e))}", 200
     T = PORTAL_TOKEN
@@ -1147,15 +1211,18 @@ def music_page():
         return (f"<tr><td>{star}<b>{escape(a.get('title','?'))}</b><br><small>{escape(a.get('display_artist',''))}</small></td>"
                 f"<td>{player}</td><td>{b('fav','⭐ Use','#1a7f37')} {b('block','🚫 Never','#a40e26')}"
                 f"{' ' + b('unfav','Remove ⭐','#555') if i in fav else ''}</td></tr>")
-    rows = "".join(row(a) for a in _music_cache["list"][:40])
+    rows = "".join(row(a) for a in results[:40]) or "<tr><td>No songs found. Try another name or artist.</td></tr>"
     favs = "".join(f"<li>⭐ {escape(v.get('title','?'))} - {escape(v.get('artist',''))}</li>" for v in fav.values()) or "<li>None yet</li>"
-    note = ("✅ Only your ⭐ songs are used." if len(fav) >= 3 else
-            f"Mark at least 3 songs with ⭐ and the agent will use ONLY those. ({len(fav)} so far)")
+    note = (f"✅ Only your {len(fav)} ⭐ song(s) are used, taking turns." if fav else
+            "No ⭐ songs yet - search below for songs you like and tap ⭐ Use. From the first ⭐, ONLY your songs are used.")
     return f"""<html><head><meta charset=utf-8><title>Music library</title><style>body{{font-family:sans-serif;background:#111;
 color:#eee;padding:24px;max-width:1100px;margin:auto}} td{{padding:8px;border-bottom:1px solid #333}}
 button{{color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}}</style></head><body>
 <p><a href=/ style=color:#8ab4f8>← back</a></p><h2>🎵 Music library</h2><p><b>{note}</b> Blocked songs are never used.</p>
-<h3>Your ⭐ songs</h3><ul>{favs}</ul><h3>Calm tracks Instagram offers (listen and decide)</h3><table>{rows}</table><script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
+<form method=get action=/music><input type=text name=q value='{escape(q)}' placeholder='Search any song or artist on Instagram, e.g. Interstellar, Hans Zimmer, piano instrumental'
+ style='width:70%;padding:9px;border-radius:6px;border:1px solid #444;background:#222;color:#eee'> <button style='background:#0969da'>🔎 Search</button></form>
+<h3>Your ⭐ songs</h3><ul>{favs}</ul>
+<h3>{("Results for: " + escape(q)) if q else "Calm tracks Instagram offers (listen and decide)"}</h3><table>{rows}</table><script>document.querySelectorAll('audio').forEach(function(a){{a.addEventListener('timeupdate',function(){{
 if(a.currentTime>=parseFloat(a.dataset.max||'8')){{a.pause();a.currentTime=0;}}}});}});</script></body></html>"""
 
 @app.post("/musicpref")
@@ -1172,7 +1239,8 @@ def music_pref():
         fav.pop(i, None)
         if i not in block: block.append(i)
     save(MUSIC_PREFS, p)
-    return redirect("/music")
+    back = request.referrer or "/music"
+    return redirect(back if "/music" in back else "/music")
 
 @app.post("/tgtest")
 def portal_tgtest():
@@ -1186,6 +1254,30 @@ def portal_tgresend():
     if not _check(): return "expired page, go back and refresh", 403
     n = resend_pending_to_telegram()
     _flash["msg"] = (f"Sent {n} card(s) to Telegram. Not there? Click Test Telegram." if n else "No cards waiting.")
+    return redirect("/")
+
+def clear_cards(ids=None):
+    """Remove waiting cards (all, or the given ids). Not counted as rejections."""
+    n = 0
+    with lock:
+        q = load(QUEUE_FILE, {})
+        for k, v in q.items():
+            if v.get("status") == "pending" and (ids is None or k in ids):
+                v["status"] = "cleared"; n += 1
+        save(QUEUE_FILE, q)
+    return n
+
+@app.post("/clear")
+def portal_clear():
+    if not _check(): return "expired page, go back and refresh", 403
+    if request.form.get("what") == "all":
+        n = clear_cards()
+    else:
+        ids = set(request.form.getlist("ids"))
+        if not ids:
+            _flash["msg"] = "Tick the 'select' box on the cards you want to delete first."; return redirect("/")
+        n = clear_cards(ids)
+    _flash["msg"] = f"🗑 Deleted {n} card(s)."
     return redirect("/")
 
 @app.post("/limit")

@@ -179,6 +179,10 @@ RULES:
   any group. Any fact must be 100% correct.
 - Flawless English grammar and punctuation. Contractions are fine (don't, you're, it's).
 
+APPROVED BY THE FOUNDER'S TEAM (the exact level wanted - new ideas in this style, never copy them):
+- "Discipline will cost you a few parties, a few friends and a lot of sleep. Regret will cost you the next 40 years. Pick one."
+- "You can start late and still win.\\nYou can fail twice and still win.\\nYou just can't keep waiting to feel ready."
+- "Nobody is coming to save your career. Not your parents, not your teacher, not luck. The sooner you accept it, the faster you grow."
 WHAT "GOOD" FEELS LIKE (written for this page - this level and tone, never copy them):
 - "You don't need more motivation. You need fewer options. Remove the escape routes and watch how fast you move."
 - "'Enjoy your age.' I did. I enjoyed building something nobody could take away from me."
@@ -276,7 +280,7 @@ def polish(lines, keep_all=False, best=None):
         if keep_all and len(out) != len(lines): return lines
         print(f"editor: kept {len(out)} of {len(lines)}", flush=True)
         if not keep_all:
-            before = len(out); out = [x for x in out if not too_close_to_rejected(x)]
+            before = len(out); out = [x for x in out if not too_close_to_rejected(x) and not copies_example(x)]
             if len(out) < before: print(f"learning: dropped {before - len(out)} line(s) similar to ones you rejected", flush=True)
         return out
     except Exception as e:
@@ -341,8 +345,55 @@ def taste_note():
                 "wording or tone:\n" + "\n".join(f'- "{x}"' for x in disliked[-30:]))
     return out
 
+# ---- "is tarah ke dalo": examples YOU like (or don't) -> the writer copies the STYLE, never the words
+STYLE_BAD_WORDS = ("aise mat", "aisa mat", "aisi mat", "aise nahi", "aisa nahi", "aisi nahi", "aise wale mat",
+                   "is tarah ke mat", "is tarah ka mat", "is tarah ki mat", "is tarah ke nahi", "is tarah ka nahi",
+                   "iss tarah ke mat", "istrah ke mat", "is trah ke mat", "ye style nahi", "yeh style nahi",
+                   "is style ke nahi", "not like this", "aise wale nahi")
+STYLE_GOOD_WORDS = ("is tarah", "iss tarah", "isi tarah", "is tarh", "is trah", "istrah", "istarah", "aise hi",
+                    "aisa hi", "aisi hi", "aise wale", "aise aur", "aise banao", "aisa banao", "aise likho",
+                    "aise dalo", "aise daalo", "like this", "same style", "ye style", "yeh style", "is style",
+                    "isi style", "iss style", "aise quote", "aise thought", "aisa quote")
+STYLE_LIST_WORDS = ("style dikhao", "style batao", "style list", "examples dikhao", "pasand wale dikhao")
+STYLE_RESET_WORDS = ("style reset", "style bhool jao", "style bhul jao", "style hatao", "examples hatao")
+
+def style_examples():
+    t = load(TASTE_FILE, {})
+    return t.get("style_good", []), t.get("style_bad", [])
+
+def learn_style(lines, good=True):
+    key = "style_good" if good else "style_bad"
+    with lock:
+        t = load(TASTE_FILE, {}); lst = t.setdefault(key, [])
+        for x in lines:
+            if x and x not in lst: lst.append(x)
+        t[key] = lst[-40:]; save(TASTE_FILE, t)
+    return len(t[key])
+
+def copies_example(line):
+    """True if a new line is too close to one of the examples you gave (we copy the style, never the words)."""
+    import difflib
+    n = _norm(line)
+    return any(difflib.SequenceMatcher(None, n, _norm(x)).ratio() > 0.6 for x in style_examples()[0] + APPROVED_EXAMPLES)
+
+APPROVED_EXAMPLES = [l.strip()[3:-1].replace("\\n", "\n") for l in VOICE.split("APPROVED BY THE FOUNDER'S TEAM")[1]
+                     .split('WHAT "GOOD"')[0].splitlines() if l.strip().startswith('- "')]
+
+def style_note():
+    good, bad = style_examples()
+    out = ""
+    if good:
+        out += ("\nMOST IMPORTANT - THE FOUNDER'S TEAM SAID \"MAKE MORE LIKE THESE\". Study their shape, rhythm, "
+                "length, line breaks, tone and kind of topic, and write NEW posts that feel like the same writer. "
+                "NEVER copy, reword or paraphrase them - new ideas only:\n" +
+                "\n".join('- "' + x.replace("\n", "\\n") + '"' for x in good[-25:]))
+    if bad:
+        out += ("\nTHE TEAM SAID \"NOT LIKE THESE\" - avoid this style, shape and tone:\n" +
+                "\n".join('- "' + x.replace("\n", "\\n") + '"' for x in bad[-20:]))
+    return out
+
 def voice_now():
-    return VOICE + taste_note()
+    return VOICE + style_note() + taste_note()
 
 def recent_texts(k=60):
     return [v["text"] for v in list(load(QUEUE_FILE, {}).values())[-k:]]
@@ -399,7 +450,7 @@ def _claude(prompt, max_tokens):
         raise RuntimeError("Claude: " + str(r.get("error", {}).get("message", r))[:200])
     return r["content"][0]["text"].strip()
 
-def _gemini(prompt, strong=False):
+def _gemini(prompt, strong=False, image=None):
     """Free Gemini. If busy ("high demand"), retry, then try a lighter model.
     strong=True (editing/ranking): try Google's stronger free model first."""
     first = [E("GEMINI_STRONG_MODEL", "gemini-pro-latest")] if strong else []
@@ -413,7 +464,9 @@ def _gemini(prompt, strong=False):
             try:
                 r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                                   headers={"x-goog-api-key": E("GEMINI_API_KEY")},
-                                  json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=25).json()
+                                  json={"contents": [{"parts": [{"text": prompt}] + ([{"inline_data": {
+                                      "mime_type": "image/jpeg", "data": image}}] if image else [])}]},
+                                  timeout=40 if image else 25).json()
             except Exception as e:
                 last = str(e); continue
             if "candidates" in r:
@@ -1417,7 +1470,9 @@ HELP_TEXT = ("Just write normally 🙂\n\n"
              "⏰ aaj raat 8 baje dalo · kal 5 pm · agle 3 din 2 baje · roz 4 pm  (normally 4 PM)\n"
              "➕ 100 quote banao · 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
              "✅ sab approve kar do  (all waiting cards go into the schedule)\n"
-             "✍️ Any idea in Hinglish → I make a card\n\n"
+             "✍️ Any idea in Hinglish → I make a card\n"
+             "🎯 is tarah ke dalo: (example lines paste karo) · screenshot + caption 'is tarah ke dalo'\n"
+             "🎯 card pe reply: is tarah ke aur banao / aise mat banao · style dikhao · style reset\n\n"
              "↩️ REPLY to a card with:\n"
              "ok / approve · abhi post karo · caption change karo · gaana badlo · quote badlo · hatao\n"
              "✍️ caption short aur emotional karo  (only the caption changes)\n"
@@ -1533,6 +1588,91 @@ def receive_song(f):
     except Exception as e:
         tg_text(f"⚠️ Song save nahi hua: {_hide(e)[:150]}")
 
+def read_card_image(file_id):
+    """Reads the words on a photo/screenshot of a quote card (free Gemini)."""
+    import base64
+    info = requests.get(f"{TG}/getFile", params={"file_id": file_id}, timeout=30).json()["result"]
+    data = requests.get(f"https://api.telegram.org/file/bot{E('TELEGRAM_BOT_TOKEN')}/{info['file_path']}", timeout=60).content
+    txt = _gemini("This is a screenshot of a quote / tweet card. Write ONLY the quote text on it, exactly as written, "
+                  "keeping its line breaks. No name, no handle, no extra words. If there is no quote, reply: NONE",
+                  image=base64.b64encode(data).decode())
+    txt = clean_line(txt)
+    return "" if not txt or txt.upper().startswith("NONE") else txt
+
+def style_examples_from(msg, t):
+    """The example(s) in a 'is tarah ke dalo' message: the card you replied to, a photo, or lines you pasted."""
+    found = []
+    rep_to = msg.get("reply_to_message") or {}
+    k = card_for_reply(msg)
+    if k: found.append(load(QUEUE_FILE, {})[k]["text"])
+    elif rep_to.get("photo"):
+        found.append(read_card_image(rep_to["photo"][-1]["file_id"]))
+    elif rep_to.get("text"):
+        found.append(clean_line(rep_to["text"]))
+    if msg.get("photo"):
+        found.append(read_card_image(msg["photo"][-1]["file_id"]))
+    # pasted examples: everything after the first line, or after "dalo:" on the same line
+    lines = [x for x in t.split("\n")]
+    first, rest = lines[0], [x for x in lines[1:] if x.strip()]
+    if ":" in first and len(first.split(":", 1)[1].split()) >= 5: rest.insert(0, first.split(":", 1)[1])
+    block, cur = [], []
+    for x in rest:                                    # numbered / bulleted lines = separate examples
+        if re.match(r"^\s*(\d+[\.\)]|[-*•])\s+", x) and cur: block.append("\n".join(cur)); cur = []
+        cur.append(x)
+    if cur: block.append("\n".join(cur))
+    if len(block) == 1 and len(rest) > 1 and all(re.match(r"^\s*(\d+[\.\)]|[-*•])\s+", x) for x in rest): block = rest
+    found += [clean_line(b) for b in block]
+    return [f for f in found if f and len(f.split()) >= 4]
+
+def style_reply(msg, t):
+    """'is tarah ke dalo' / 'aise mat banao' / 'style dikhao' - learn and answer on Telegram."""
+    tl = " " + t.lower().split("\n")[0] + " "
+    if _has(tl, *STYLE_LIST_WORDS):
+        good, bad = style_examples()
+        return tg_text(("👍 Aise banane hain (" + str(len(good)) + "):\n" + "\n\n".join(f"{i}. {x}" for i, x in enumerate(good, 1))
+                        if good else "Abhi koi example nahi. Kisi card pe reply karo: is tarah ke aur banao") +
+                       (f"\n\n👎 Aise nahi ({len(bad)}):\n" + "\n\n".join(f"{i}. {x}" for i, x in enumerate(bad, 1)) if bad else ""))
+    if _has(tl, *STYLE_RESET_WORDS):
+        with lock:
+            tt = load(TASTE_FILE, {}); tt["style_good"], tt["style_bad"] = [], []; save(TASTE_FILE, tt)
+        return tg_text("🧹 Style examples hata diye. Ab naye examples bhejo.")
+    good = not _has(tl, *STYLE_BAD_WORDS)
+    try:
+        ex = style_examples_from(msg, t)
+    except Exception as e:
+        return tg_text(f"⚠️ Photo padh nahi paaya: {_hide(e)[:120]}\nQuote ki line copy karke bhejo.")
+    if not ex:
+        return tg_text("Kaunsa wala? 🙂 In mein se koi ek karo:\n"
+                       "1️⃣ Pasand wale card pe ↩️ REPLY karke likho: is tarah ke aur banao\n"
+                       "2️⃣ Ya likho: is tarah ke dalo:  (aur neeche example lines paste karo)\n"
+                       "3️⃣ Ya kisi post ka screenshot bhejo, caption mein likho: is tarah ke dalo")
+    total = learn_style(ex, good)
+    if not good:
+        for x in ex: remember("disliked", x)
+        return tg_text(f"👍 Samajh gaya - aise NAHI banaunga.\n" + "\n".join(f"✖️ {x}" for x in ex) +
+                       f"\n\n({total} 'aise nahi' examples yaad hain · list: style dikhao)")
+    n = _number(" " + tl.replace("\n", " ") + " ")
+    n = max(1, min(30, n if n else 3))
+    tg_text("✅ Samajh gaya! Ab isi style mein banaunga:\n" + "\n".join(f"✔️ {x}" for x in ex) +
+            f"\n\n({total} pasand wale examples yaad hain · list: style dikhao)\n"
+            + (f"✍️ Isi style mein {n} naye cards bana raha hoon, 1-2 minute…" if has_ai() else
+               "ℹ️ AI key nahi hai, isliye naye cards nahi bana sakta."))
+    if has_ai():
+        try:
+            made = 0
+            for q in write_original(n):
+                add_to_queue(q, "AI - your style examples"); made += 1
+            tg_text(f"📬 {made} naye cards bhej diye. ✅ / ❌ karo - main seekhta rahunga." if made else
+                    "⏳ AI abhi busy hai, thodi der baad likho: 3 quote banao")
+        except Exception as e:
+            tg_text(f"⏳ AI abhi busy hai ({_hide(e)[:80]}). Thodi der baad likho: 3 quote banao")
+
+def is_style_msg(t):
+    first = t.lower().split("\n")[0]
+    if len(first.split(":")[0].split()) > 12: return False      # a long idea that just happens to say "aise hi"
+    tl = " " + first + " "
+    return _has(tl, *STYLE_GOOD_WORDS, *STYLE_BAD_WORDS, *STYLE_LIST_WORDS, *STYLE_RESET_WORDS)
+
 def card_for_reply(msg):
     rep_to = msg.get("reply_to_message") or {}
     rid = rep_to.get("message_id")
@@ -1564,7 +1704,12 @@ def telegram_loop():
                         handle_decision(cq["data"], "Telegram")
                 msg = u.get("message", {})
                 if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
-                t = msg.get("text", "")
+                t = msg.get("text", "") or msg.get("caption", "")
+                if t and not t.startswith("/") and is_style_msg(t):
+                    threading.Thread(target=style_reply, args=(msg, t)).start(); continue
+                if msg.get("photo"):
+                    tg_text("📷 Photo mili. Agar is style ke quotes chahiye to photo ke saath caption likho: is tarah ke dalo")
+                    continue
                 f = msg.get("audio") or msg.get("voice") or (msg.get("document") if str(
                     (msg.get("document") or {}).get("mime_type", "")).startswith(("audio", "video")) or str(
                     (msg.get("document") or {}).get("file_name", "")).lower().endswith(AUDIO_EXT) else None)
@@ -2194,6 +2339,40 @@ def _hide(msg):
         if E(k): msg = msg.replace(E(k), "***")
     return msg[:300]
 
+def self_test(send=True):
+    """Runs on this computer every time the agent starts (also after update.ps1) and reports on Telegram."""
+    res = []
+    def chk(name, fn):
+        try: res.append(f"✅ {name}: {fn()}")
+        except Exception as e: res.append(f"❌ {name}: {_hide(e)[:90]}")
+    def card():
+        p = OUT / "_selftest.jpg"
+        render("You can start late and still win.\nYou just can't keep waiting.", p)
+        return "ban raha hai"
+    def hinglish():
+        tests = {"aaj 4 post": "today", "kal 5 pm": "time", "100 quote banao": "more", "gaana badlo": "mu"}
+        bad = [k for k, v in tests.items() if understand(k)[0] != v]
+        if bad or not is_style_msg("is tarah ke dalo"): raise RuntimeError("samajh nahi aaya: " + ", ".join(bad))
+        return "samajh raha hai"
+    def songs():
+        n = len(all_my_songs())
+        if not n: raise RuntimeError("koi song nahi mila")
+        saved = len(json.loads(SAVED_SONGS.read_text(encoding="utf-8")).get("songs", [])) if SAVED_SONGS.exists() else 0
+        return f"{n} songs baari-baari chalenge (saved list mein {saved})"
+    def token():
+        if not music_on(): raise RuntimeError("music token nahi hai")
+        ok, days, msg = music_token_info()
+        if not ok: raise RuntimeError(msg)
+        return f"{days} din baaki" if days is not None else "OK"
+    def style():
+        g, b = style_examples()
+        return f"{len(g)} pasand wale, {len(b)} na-pasand examples yaad hain"
+    chk("Card", card); chk("Hinglish", hinglish); chk("Songs", songs); chk("Music token", token); chk("Style", style)
+    msg = "🟢 Agent chalu ho gaya. Self-test:\n" + "\n".join(res) + "\n\nMenu: /help"
+    print(msg, flush=True)
+    if send: tg_text(msg)
+    return res
+
 def cli_check():
     results = []
     def test(name, fn):
@@ -2318,6 +2497,7 @@ if __name__ == "__main__":
         elif cmd == "--reeltest": cli_reeltest()
         elif cmd == "--lastposts": cli_lastposts()
         elif cmd == "--importsongs": import_saved_songs()
+        elif cmd == "--selftest": self_test(send=False)
         else: print("Use: --check | --reeltest | --lastposts | --run | --idea \"text\" | --exact \"text\" | --status")
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
@@ -2329,8 +2509,7 @@ if __name__ == "__main__":
             if v.get("status") == "pending" and not looks_clean(v.get("text", "")):
                 v["status"] = "rejected"; bad += 1
         if bad: save(QUEUE_FILE, q); print(f"removed {bad} broken card(s)", flush=True)
-    threading.Thread(target=lambda: (time.sleep(5), tg_text("🟢 DSR agent started on the computer. Send /help for the menu.")),
-                     daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(25), self_test()), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(20), token_watch()), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs()), daemon=True).start()
     port = int(E("PORT", "2115"))

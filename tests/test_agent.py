@@ -1,0 +1,110 @@
+import json, datetime as dt
+import pytest
+from PIL import Image
+import agent, render
+
+# ---------------- cards ----------------
+QUOTES = [
+    "Short one.",
+    "Discipline will cost you a few parties, a few friends and a lot of sleep. Regret will cost you the next 40 years. Pick one.",
+    "You can start late and still win.\nYou can fail twice and still win.\nYou just can't keep waiting to feel ready.",
+    " ".join(["Every word here is long enough to test wrapping on the card properly."] * 6),   # ~66 words
+]
+
+@pytest.mark.parametrize("q", QUOTES)
+def test_card_fits_inside_safe_area(tmp_path, q):
+    out = tmp_path / "c.jpg"; render.render(q, out)
+    im = Image.open(out).convert("L"); w, h = im.size
+    assert (w, h) == (1080, 1350)
+    rows = [y for y in range(h) if im.crop((0, y, w, y + 1)).getextrema()[1] > 60]
+    # Instagram's grid shows the middle 3:4 (1080x1440 -> crops ~ 45px top/bottom of 1350): keep text well inside
+    assert rows[0] > 100 and rows[-1] < h - 100, (rows[0], rows[-1])
+
+def test_stacked_lines_keep_their_breaks():
+    got = agent.parse_lines('["You can lose.\\nYou can rebuild.\\nYou just cannot quit.", "1. \\"Short and sharp line here.\\""]')
+    assert got == ["You can lose.\nYou can rebuild.\nYou just cannot quit.", "Short and sharp line here."]
+
+def test_code_like_text_never_becomes_a_card():
+    assert agent.parse_lines('["{\'rank\': 1, \'line\': \'Good line about life here.\'}", "json: {x}"]') == ["Good line about life here."]
+
+# ---------------- Hinglish commands ----------------
+@pytest.mark.parametrize("text,act", [
+    ("aaj 4 post", "today"), ("roz 2 post", "perday"), ("kal 3 post", "tomorrow"),
+    ("100 quote banao", "more"), ("agle 5 din 3 post", "range"), ("kal 5 pm", "time"),
+    ("aaj raat 8 baje dalo", "time"), ("agle 3 din 2 baje", "time"), ("roz 4 pm", "time"),
+    ("caption change karo", "cp"), ("gaana badlo", "mu"), ("hatao", "no"), ("ok", "ok"),
+    ("schedule dikhao", "schedule"), ("kal post nahi", "date"),
+])
+def test_understand(text, act):
+    assert agent.understand(text)[0] == act
+
+def test_default_time_is_4pm():
+    assert agent.time_for(dt.date.today() + dt.timedelta(days=30)) == "16:00"
+
+def test_night_time_is_pm():
+    assert agent.parse_time(" aaj raat 8 baje ")[0] == "20:00"
+
+# ---------------- "is tarah ke dalo" learning ----------------
+@pytest.mark.parametrize("t", ["is tarah ke dalo", "istrah ke dalo", "isi tarah ke aur banao", "aise hi banao",
+                               "aise mat banao", "is tarah ke mat dalo", "style dikhao", "style reset",
+                               "is tarah ke dalo:\n1. one\n2. two"])
+def test_style_messages_are_recognised(t):
+    assert agent.is_style_msg(t)
+
+@pytest.mark.parametrize("t", ["aaj 4 post", "hatao", "life mein aise hi chalta rehta hai jab tak tum khud kuch badalne ka faisla nahi karte bhai"])
+def test_normal_messages_are_not_style(t):
+    assert not agent.is_style_msg(t)
+
+def test_pasted_examples_are_learned_and_used(sandbox):
+    msg = "is tarah ke dalo:\n1. You are not tired. You are just bored of doing the same thing.\n2. Comfort costs more than effort. You just pay later."
+    agent.style_reply({}, msg)
+    good, bad = agent.style_examples()
+    assert len(good) == 2 and not bad
+    assert "You just pay later" in agent.voice_now()
+    assert any("Samajh gaya" in m for m in sandbox)
+
+def test_example_after_colon_on_one_line():
+    ex = agent.style_examples_from({}, "is tarah ke dalo: Nobody remembers your excuses. They remember what you did.")
+    assert ex == ["Nobody remembers your excuses. They remember what you did."]
+
+def test_reply_to_card_teaches_that_card(sandbox):
+    q = {"abcd1234": {"text": "Being average is not free. You pay for it every month.", "status": "pending", "tg_msg": 77}}
+    agent.save(agent.QUEUE_FILE, q)
+    agent.style_reply({"reply_to_message": {"message_id": 77}}, "is tarah ke aur banao")
+    assert agent.style_examples()[0] == ["Being average is not free. You pay for it every month."]
+
+def test_not_like_this_is_learned_as_bad(sandbox):
+    agent.style_reply({}, "aise mat banao:\nSuccess comes to those who work hard and never give up.")
+    assert agent.style_examples()[1] and agent.too_close_to_rejected("Success comes to those who work hard and never give up.")
+
+def test_no_example_asks_politely(sandbox):
+    agent.style_reply({}, "is tarah ke dalo")
+    assert "Kaunsa" in sandbox[-1] and not agent.style_examples()[0]
+
+def test_new_lines_never_copy_examples():
+    assert agent.copies_example("Discipline will cost you a few parties, a few friends and lots of sleep. Regret costs 40 years. Pick one.")
+    assert not agent.copies_example("Your phone is not the problem. Your empty evening is.")
+
+# ---------------- music ----------------
+def test_saved_songs_file_is_valid():
+    songs = json.loads((agent.HERE / "saved_songs.json").read_text(encoding="utf-8"))["songs"]
+    assert len(songs) >= 19 and all(s.get("title") for s in songs)
+
+def test_all_songs_are_used_in_turn():
+    agent.MY_MUSIC.mkdir()
+    for i in range(2): (agent.MY_MUSIC / f"song{i}.mp3").write_bytes(b"x")
+    agent.save(agent.MUSIC_PREFS, {"fav": {str(100 + i): {"title": f"Saved {i}", "artist": "A"} for i in range(19)}, "block": []})
+    pool = agent.all_my_songs()
+    assert len(pool) == 21
+    picks = [agent.pick_music("q")["audio_id"] for _ in range(21)]
+    assert len(set(picks)) == 21          # every song once before any repeat
+
+# ---------------- secrets ----------------
+def test_tokens_are_hidden_in_errors(monkeypatch):
+    monkeypatch.setenv("IG_MUSIC_TOKEN", "SECRETTOKEN123456")
+    assert "SECRETTOKEN123456" not in agent._hide("bad token SECRETTOKEN123456")
+
+def test_self_test_runs_offline(monkeypatch):
+    monkeypatch.setattr(agent, "music_on", lambda: False)
+    res = agent.self_test(send=False)
+    assert res[0].startswith("✅ Card") and res[1].startswith("✅ Hinglish")

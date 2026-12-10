@@ -43,7 +43,10 @@ def circle(img, size):
 
 
 def render(text, out, font_path=None):
-    text = " ".join(str(text).split())
+    # Keep the writer's line breaks (stacked lines like "You can lose and still continue.\nYou can...")
+    paras = [" ".join(p.split()) for p in str(text).replace("\\n", "\n").split("\n")]
+    paras = [p for p in paras if p] or [""]
+    text = " ".join(paras)
     font_path = font_path or (HINDI_FONT if is_hindi(text) else FONT)
     img = Image.new("RGB", (W, H), "black")
     d = ImageDraw.Draw(img)
@@ -52,15 +55,18 @@ def render(text, out, font_path=None):
     # Bigger text for short quotes; longer "tweet-style" quotes get smaller text and more lines
     for size, max_lines in ((68, 6), (62, 7), (56, 8), (52, 9), (48, 10), (44, 11), (40, 13)):
         f = ImageFont.truetype(font_path, size)
-        lines = wrap(d, text, f, MAXW)
-        if len(lines) <= max_lines: break
+        lines = []
+        for i, p in enumerate(paras):
+            if i: lines.append(None)                      # small gap between stacked lines
+            lines += wrap(d, p, f, MAXW)
+        if sum(0.5 if l is None else 1 for l in lines) <= max_lines: break
     lh = int(size * 1.42)
 
     # Header (photo, name, blue tick, handle)
     av = 124
     name_f, handle_f = ImageFont.truetype(BOLD, 40), ImageFont.truetype(BOLD, 31)
     header_h, gap = av, 64
-    block = header_h + gap + lh * len(lines)
+    block = header_h + gap + int(sum(lh * (0.5 if l is None else 1) for l in lines))
     top = max(150, (H - block) // 2 - 20)   # centred, a touch above the middle
 
     pic, mask = circle(Image.open(A / "avatar.png").convert("RGB"), av)
@@ -75,6 +81,8 @@ def render(text, out, font_path=None):
     # Quote
     y = top + header_h + gap
     for line in lines:
+        if line is None:
+            y += lh // 2; continue
         d.text((LEFT, y), line, font=f, fill="white")
         y += lh
 

@@ -143,45 +143,54 @@ def transcript(video_id, limit=20):
 # ---------------------------------------------------------------- 2. Claude writes the quotes
 ENGLISH_ONLY = E("ENGLISH_ONLY", "1") != "0"   # set ENGLISH_ONLY=0 to bring Hindi back
 
-VOICE = """You write for the Instagram page @digrajsir.says. Every line is said by Digraj Singh Rajput,
-CEO & Co-founder of Next Toppers and SPD Eduventures, who teaches and mentors lakhs of students.
-AUDIENCE: Indian students from Class 9 to college (boards, CUET, college exams, first jobs). Speak to them
-like a caring elder brother and teacher who truly understands their life.
-THE TOUCH (most important): every line must feel like it was written for THIS student's real life -
-exam pressure, results, the phone at midnight, comparing with friends, parents' sacrifices and
-expectations, self-doubt, last-bench days, hostel and college life, career confusion, starting again
-after a bad result. The student should think "this is about me" and want to screenshot or send it.
-Also write about bigger LIFE lessons young people care about: chasing a dream vs. regret, comfort as the
-real enemy, overthinking, confidence that comes from surviving hard things, money vs. freedom, the
-people around you, sacrifice now for freedom later.
-STANDARD:
-- One clear, honest insight per line, in simple words a Class 9 student understands at first reading.
-- Social science (history, the Constitution, economics, society) only as a light, natural touch when it
-  fits - never a lecture, never a forced metaphor.
-- Warm and real, never preachy or insulting. No clichés ("hard work pays off", "never give up",
-  "believe in yourself"), no famous quotes or close copies of them.
-- Facts must be 100% correct. If unsure, don't use a fact.
-- No living politicians, no religion/caste/party politics, nothing that mocks any group.
-- English: flawless grammar and punctuation. Mostly 12-30 words; up to 45 words for a fuller
-  "tweet-style" thought of 2-3 sentences (a setup, a turn, a punchline). Vary the length.
-- Hindi: correct, natural, everyday Hindi in Devanagari with correct spelling, matras and nukta
-  (e.g. ज़्यादा, वक़्त, फ़ोन), never word-by-word translation, max 25 words.
-THE BAR: this page speaks for a founder and CEO who built a company from scratch. Every line must sound
-like earned wisdom said with quiet conviction - the kind of line that stops a student mid-scroll, gets
-saved, and is remembered a week later. Prefer a surprising twist, a sharp contrast or a reframe over
-plain advice. If a line could appear on any random quotes page, it is not good enough.
-STYLE REFERENCE - the conversational tweet-card style of popular founder pages. Match the TONE, RHYTHM and
-LENGTH only. NEVER copy, reword or paraphrase these; they belong to someone else:
-- "You don't become confident by thinking positive thoughts. You become confident by surviving things you thought you couldn't."
-- "'You're missing out on life.' No, you are trading a few weekends now for a life where you actually own your time later."
-- "When you know you want it and it is the dream of your life, isn't it better to suffer the pain of chasing it than the regret of never trying?"
-- "It's not fear, not lack of talent, not luck. It's comfort. Comfort is the biggest killer of them all."
-Gold-standard examples from this page (this level, never copy them):
-- "You are not waiting for the right time. You are waiting for it to be easy. It won't be."
-- "Your phone is the most expensive thing you own, because it costs you hours."
-- "Comparing your chapter 3 with someone else's chapter 20 is not fair to you."
-- "Asking a doubt takes ten seconds of courage. Not asking can cost you ten marks."
-- "College will not change you. Your habits in college will."
+VOICE = """You write for the Instagram page @digrajsir.says. Every post is a black "tweet card" said by
+Digraj Singh Rajput, CEO & Co-founder of Next Toppers and SPD Eduventures - a young founder who built a
+company from nothing. Readers: ambitious young Indians, from Class 9 to college and first jobs.
+
+THE STYLE (this is everything - the page must read like the top founder tweet-card pages in India):
+It is NOT a motivational-poster page and NOT a teacher giving study tips. It is a founder talking straight,
+like a tweet he typed after a long day: blunt, honest, a little uncomfortable, adult. Life, ambition,
+discipline, money, people, comfort, fear, identity, the cost of being average. Exams/students appear only
+sometimes, and then as a LIFE lesson, never as study advice.
+
+Use these SHAPES (rotate them, never the same shape twice in a row):
+1. THE REFRAME - kill an excuse the reader tells himself: "You are not X. You just Y."
+2. THE COST / TRADE-OFF - "A will cost you ___. B will cost you ___. Choose." Make both prices concrete.
+3. THE OBJECTION + REBUTTAL - quote what people say, then answer it: "'You're too serious.' ..."
+4. NOT X, NOT Y, IT'S Z - list the obvious answers, then the real one in a short final sentence.
+5. STACKED LINES - 2-4 short parallel lines with the same opening, each on its own line (use \\n
+   between them), building to the last one.
+6. THE HARD TRUTH - one cold observation about how life really works, then what it means for you.
+7. THE LONG GAME - patience, compounding, staying in the game until the day that changes everything.
+8. THE IDENTITY LINE - who you become, who you stop being, what your circle and habits make of you.
+
+RULES:
+- Talk TO the reader ("you"). Plain, everyday words - no fancy vocabulary, no metaphors that need thinking.
+- 15-45 words, 1-3 sentences (stacked lines up to 4 short lines). Mix lengths: some 1-liners, most 2-3.
+- The LAST sentence must land hard: short, specific, quotable. No soft endings, no question marks at the
+  end unless it is a sharp rhetorical question.
+- Specific beats general: "your weekends, your circle, your old identity" beats "many sacrifices".
+- Say one thing people feel but don't say. If it sounds like a poster, a greeting card or a textbook,
+  throw it away.
+- Banned: "hard work pays off", "never give up", "believe in yourself", "dream big", "success is a journey",
+  "every day is a new chance", "stay positive", "you've got this", emojis, hashtags, exclamation marks,
+  the words journey, hustle, grind, magic, unlock, embrace, vibes.
+- No famous quotes or close copies. No living politicians, religion, caste or party politics, no insults to
+  any group. Any fact must be 100% correct.
+- Flawless English grammar and punctuation. Contractions are fine (don't, you're, it's).
+
+WHAT "GOOD" FEELS LIKE (written for this page - this level and tone, never copy them):
+- "You don't need more motivation. You need fewer options. Remove the escape routes and watch how fast you move."
+- "'Enjoy your age.' I did. I enjoyed building something nobody could take away from me."
+- "Being average is not free. You pay for it every month, with a salary you hate and a life you didn't choose."
+- "It's not your marks, not your college, not your city. It's the hours nobody sees. That's the whole difference."
+- "You can be behind and still be early.\\nYou can be slow and still be right.\\nYou just can't stop."
+- "Most people don't fail. They get comfortable at 70 percent and call it peace."
+- "The people who laugh at your routine today will ask for your routine in five years."
+WHAT "BAD" LOOKS LIKE (never write like this - too soft, poster-like, generic):
+- "Success comes to those who work hard and never give up."
+- "Believe in yourself and you can achieve anything."
+- "Study smart, stay focused and you will top your exams."
 """
 
 EDITOR_PROMPT = """You are the strict final editor for the Instagram page @digrajsir.says (Digraj Singh Rajput,
@@ -190,9 +199,11 @@ Check each line below:
 1. Fix every grammar, spelling and punctuation mistake (English and Hindi; Hindi must be correct standard
    Devanagari with right matras and nukta, and sound natural, not translated).
 2. Check every fact. If a fact is wrong or doubtful, fix it or REMOVE the line.
-3. REMOVE lines that are clichés, preachy, confusing, too academic for a Class 9 student, forced
-   metaphors, close copies of famous quotes, or that a student would not relate to.
-Keep the meaning and the punch; do not make lines longer.
+3. REMOVE lines that are clichés, poster-like, preachy, soft, generic study tips, confusing, forced
+   metaphors, close copies of famous quotes, or that would not make a young reader stop and save it.
+   The page style is a blunt founder tweet card (reframe, cost/trade-off, objection+rebuttal,
+   "not X not Y it's Z", stacked lines with \\n, hard truth). The last sentence must land hard.
+Keep the meaning, the punch and any \\n line breaks; do not make lines longer.
 Return ONLY a JSON list of the approved, corrected lines (it may be shorter than the input).
 Lines:
 {lines}"""
@@ -216,14 +227,16 @@ def clean_line(x):
     elif isinstance(x, (list, tuple)):
         strs = [v for v in x if isinstance(v, str)]
         x = max(strs, key=len) if strs else ""
-    t = " ".join(str(x).split())
+    parts = [" ".join(p.split()) for p in str(x).replace("\\n", "\n").split("\n")]
+    t = "\n".join(p for p in parts if p)                       # keep stacked-line breaks
     t = re.sub(r"^\s*(\d+[\.\):-]|[-*•])\s+", "", t)          # "1. " or "- " at the start
+    t = "\n".join(l.strip().strip('"').strip("“”").strip() for l in t.split("\n"))
     t = t.strip().strip('"').strip("“”").strip("'").strip()
     return t
 
 def looks_clean(t):
     """Final safety check before any card is made."""
-    if not t or len(t) < 8 or len(t.split()) > 40: return False
+    if not t or len(t) < 8 or len(t.split()) > 60 or t.count("\n") > 4: return False
     if re.search(r"[{}\[\]<>_=\\|#@*`]", t): return False      # code-like symbols never belong on a card
     if re.search(r"\b(rank|line|quote|json|null|true|false)\s*['\"]?\s*:", t, re.I): return False
     return True
@@ -248,7 +261,7 @@ def polish(lines, keep_all=False, best=None):
     keep_all=True: only correct mistakes, never drop (for the user's own ideas)."""
     lines = [l for l in lines if l]
     if not lines or not has_ai(): return lines
-    prompt = EDITOR_PROMPT.format(lines="\n".join(f"- {l}" for l in lines)) + taste_note()
+    prompt = EDITOR_PROMPT.format(lines="\n".join("- " + l.replace("\n", "\\n") for l in lines)) + taste_note()
     if keep_all:
         prompt = prompt.replace("3. REMOVE lines", "3. Do NOT remove any line; just improve lines").replace(
             "(it may be shorter than the input)", "(same number of lines, same order)")
@@ -271,15 +284,9 @@ def polish(lines, keep_all=False, best=None):
         return lines
 
 PROMPT = """{voice}
-Style examples (match this voice exactly):
-- You didn't come this far to only come this far.
-- Every "no" moves you closer to the right "yes."
-- Protect your peace like it's your rent.
-- Your phone is the most expensive thing you own, because it costs you hours.
-- You are not waiting for the right time. You are waiting for it to be easy. It won't be.
 
 TASK: Find the strongest ideas Digraj sir actually expresses in the transcript below (it may be in Hindi)
-and turn them into English one-liners at the standard above. Don't invent views he didn't express.
+and turn them into English tweet-card posts in the style above. Don't invent views he didn't express.
 
 Return ONLY a JSON list of {n} strings.
 
@@ -288,8 +295,10 @@ Transcript:
 {text}"""
 
 ORIGINAL_PROMPT = """{voice}
-TASK: Write {n} NEW, ORIGINAL one-liners. Vary the moment: exam days, results, phone and focus,
-comparison, parents, self-doubt, consistency, college life, career choices, failing and restarting.
+TASK: Write {n} NEW, ORIGINAL tweet-card posts in the style above. Use a DIFFERENT shape for each one and
+spread the topics: comfort, ambition, discipline, fear, money and freedom, your circle, overthinking,
+patience and the long game, identity, family's sacrifices, failure and rebuilding, being average, taking
+chances, focus and distraction, people's opinions, early career. Only a few should touch exams or studies.
 About {hindi} of them in Hindi (Devanagari); the rest in English.
 Do NOT repeat or closely copy any of these recent lines:
 {avoid}
@@ -510,7 +519,7 @@ def _daily_run():
         for q in from_bank(target): add_to_queue(q, "Quote bank")
         return
     progress("adding hand-written quotes")
-    for q in from_bank(min(target, int(E("BANK_PER_DAY", "5")))):
+    for q in from_bank(min(target, int(E("BANK_PER_DAY", "0")))):
         add_to_queue(q, "Hand-written (proof-read)"); made += 1
     # of the rest: 40% from sir's videos, 60% AI's own ideas (counted on top of the hand-written ones)
     yt_target = made + round((target - made) * float(E("YOUTUBE_SHARE", "0.4")))

@@ -49,10 +49,11 @@ def render(text, out, font_path=None):
     d = ImageDraw.Draw(img)
 
     # Bigger text for short quotes, smaller for long ones - always readable in the grid
-    for size in (68, 62, 56, 52, 48):
+    # Bigger text for short quotes; longer "tweet-style" quotes get smaller text and more lines
+    for size, max_lines in ((68, 6), (62, 7), (56, 8), (52, 9), (48, 10), (44, 11), (40, 13)):
         f = ImageFont.truetype(font_path, size)
         lines = wrap(d, text, f, MAXW)
-        if len(lines) <= 7: break
+        if len(lines) <= max_lines: break
     lh = int(size * 1.42)
 
     # Header (photo, name, blue tick, handle)

@@ -151,6 +151,9 @@ THE TOUCH (most important): every line must feel like it was written for THIS st
 exam pressure, results, the phone at midnight, comparing with friends, parents' sacrifices and
 expectations, self-doubt, last-bench days, hostel and college life, career confusion, starting again
 after a bad result. The student should think "this is about me" and want to screenshot or send it.
+Also write about bigger LIFE lessons young people care about: chasing a dream vs. regret, comfort as the
+real enemy, overthinking, confidence that comes from surviving hard things, money vs. freedom, the
+people around you, sacrifice now for freedom later.
 STANDARD:
 - One clear, honest insight per line, in simple words a Class 9 student understands at first reading.
 - Social science (history, the Constitution, economics, society) only as a light, natural touch when it
@@ -159,14 +162,21 @@ STANDARD:
   "believe in yourself"), no famous quotes or close copies of them.
 - Facts must be 100% correct. If unsure, don't use a fact.
 - No living politicians, no religion/caste/party politics, nothing that mocks any group.
-- English: flawless grammar and punctuation, max 25 words.
+- English: flawless grammar and punctuation. Mostly 12-30 words; up to 45 words for a fuller
+  "tweet-style" thought of 2-3 sentences (a setup, a turn, a punchline). Vary the length.
 - Hindi: correct, natural, everyday Hindi in Devanagari with correct spelling, matras and nukta
   (e.g. ज़्यादा, वक़्त, फ़ोन), never word-by-word translation, max 25 words.
 THE BAR: this page speaks for a founder and CEO who built a company from scratch. Every line must sound
 like earned wisdom said with quiet conviction - the kind of line that stops a student mid-scroll, gets
 saved, and is remembered a week later. Prefer a surprising twist, a sharp contrast or a reframe over
 plain advice. If a line could appear on any random quotes page, it is not good enough.
-Gold-standard examples (this level, never copy them):
+STYLE REFERENCE - the conversational tweet-card style of popular founder pages. Match the TONE, RHYTHM and
+LENGTH only. NEVER copy, reword or paraphrase these; they belong to someone else:
+- "You don't become confident by thinking positive thoughts. You become confident by surviving things you thought you couldn't."
+- "'You're missing out on life.' No, you are trading a few weekends now for a life where you actually own your time later."
+- "When you know you want it and it is the dream of your life, isn't it better to suffer the pain of chasing it than the regret of never trying?"
+- "It's not fear, not lack of talent, not luck. It's comfort. Comfort is the biggest killer of them all."
+Gold-standard examples from this page (this level, never copy them):
 - "You are not waiting for the right time. You are waiting for it to be easy. It won't be."
 - "Your phone is the most expensive thing you own, because it costs you hours."
 - "Comparing your chapter 3 with someone else's chapter 20 is not fair to you."

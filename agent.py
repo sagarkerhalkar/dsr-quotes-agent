@@ -1285,7 +1285,9 @@ def handle_decision(data, who):
         remember("liked", item["text"])
         if m and "Reel" in how: remember_song("liked", m)
         notify(f"✅ Posted to Instagram {how} ({who}): \"{item['text']}\"")
+        note_try(f"OK - posted {how}")
     except Exception as e:
+        note_try("FAILED - " + _hide(e))
         with lock:
             q = load(QUEUE_FILE, {})
             back = "scheduled" if item.get("_force") else "pending"   # a scheduled card goes back in the queue
@@ -1468,6 +1470,7 @@ HELP_TEXT = ("Just write normally 🙂\n\n"
              "📅 parso 3 post · monday 2 post · 15 dec 4 post · agle 5 din 3 post\n"
              "🛑 kal post nahi · sunday post nahi  (day off)\n"
              "⏰ aaj raat 8 baje dalo · kal 5 pm · agle 3 din 2 baje · roz 4 pm  (normally 4 PM)\n"
+             "🔍 post kyu nahi gaya  (I check and tell you why)\n"
              "➕ 100 quote banao · 20 aur cards banao · 📋 schedule dikhao · 📊 status\n"
              "✅ sab approve kar do  (all waiting cards go into the schedule)\n"
              "✍️ Any idea in Hinglish → I make a card\n"
@@ -1705,6 +1708,8 @@ def telegram_loop():
                 msg = u.get("message", {})
                 if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
                 t = msg.get("text", "") or msg.get("caption", "")
+                if t and not t.startswith("/") and _has(" " + t.lower() + " ", *WHY_WORDS):
+                    threading.Thread(target=lambda: tg_text(why_no_post())).start(); continue
                 if t and not t.startswith("/") and is_style_msg(t):
                     threading.Thread(target=style_reply, args=(msg, t)).start(); continue
                 if msg.get("photo"):
@@ -2316,7 +2321,60 @@ def poster():
                         notify("📭 The queue is empty after this post. Send /more 20 or click 'Generate more' in the portal.")
         except Exception as e:
             print("poster error:", _hide(e), flush=True)
+            if time.time() - _poster_err["t"] > 3600:
+                _poster_err["t"] = time.time()
+                notify(f"⚠️ The auto-poster hit an error: {_hide(e)[:150]}\nSend: post kyu nahi gaya")
         time.sleep(30)
+
+_poster_err = {"t": 0}
+
+def note_try(result):
+    st = load(SETTINGS_FILE, {}); st["last_post_try"] = dt.datetime.now(IST).strftime("%d %b %I:%M %p") + " - " + result
+    save(SETTINGS_FILE, st)
+
+WHY_WORDS = ("post kyu nahi", "post kyun nahi", "post kyon nahi", "post nahi gaya", "post nahi gayi", "post nahi ja",
+             "post nahi ho", "kyu nahi gaya", "kyun nahi gaya", "kyu nahi gayi", "not posting", "not sending the post",
+             "why no post", "why not post", "post not going", "post nahi aaya", "post nahi hua")
+
+def why_no_post(check_instagram=True):
+    """A plain answer to 'why didn't it post?'."""
+    now = dt.datetime.now(IST); today = now.date()
+    q = load(QUEUE_FILE, {})
+    sched = sum(1 for x in q.values() if x.get("status") == "scheduled")
+    waiting = sum(1 for x in q.values() if x.get("status") == "pending")
+    done, n, tm = posted_on(today), posts_for(today), time_for(today)
+    due = len([t for t in slot_times(today) if t <= now])
+    lines = [f"🕐 Now: {now.strftime('%I:%M %p')}",
+             f"📅 Today: {n} post(s) at {nice_time(tm)} · posted so far: {done}",
+             f"✅ Approved cards in the queue: {sched} · waiting for your approval: {waiting}"]
+    last = load(SETTINGS_FILE, {}).get("last_post_try")
+    if last: lines.append(f"🧾 Last try: {last}")
+    reasons = []
+    if n == 0: reasons.append("Today is set to 0 posts (day off). Send: aaj 1 post")
+    elif sched == 0:
+        reasons.append("No APPROVED cards, so there is nothing to post. Approve cards (✅) or send: sab approve kar do"
+                       + (f" ({waiting} are waiting)" if waiting else ". Send: 10 quote banao"))
+    elif done >= n: reasons.append(f"Today's {n} post(s) are already done. Next post: {(plan() or [('', 'soon')])[0][1]}")
+    elif due == 0: reasons.append(f"It's not time yet - today's first post goes at {nice_time(tm)}.")
+    elif now.hour >= 23: reasons.append("It's after 11 PM, so it waits for tomorrow.")
+    else: reasons.append("It should be posting now - it tries every 10 minutes.")
+    if last and "FAILED" in last: reasons.append("The last try FAILED (see 'Last try' above).")
+    if check_instagram:
+        try:
+            r = requests.get(f"https://graph.facebook.com/{GV()}/{E('IG_USER_ID')}", params={
+                "fields": "username", "access_token": E("IG_ACCESS_TOKEN")}, timeout=20).json()
+            lines.append(f"📸 Instagram login: OK (@{r['username']})" if "username" in r else
+                         f"📸 Instagram login: ❌ {r.get('error', {}).get('message', r)}")
+            if "username" not in r: reasons.append("Instagram is not accepting the login token - send me (Claude) this message.")
+        except Exception as e:
+            lines.append(f"📸 Instagram check failed: {_hide(e)[:100]}")
+        if music_on():
+            try:
+                ok, days, msg = music_token_info()
+                lines.append(f"🎵 Music token: {'OK, ' + str(days) + ' days left' if ok else '❌ ' + msg}")
+            except Exception as e:
+                lines.append(f"🎵 Music token check failed: {_hide(e)[:80]}")
+    return "🔍 Why no post?\n" + "\n".join(lines) + "\n\n👉 " + "\n👉 ".join(reasons)
 
 def scheduler():
     """Daily: make new samples only when the approved queue is running low."""
@@ -2498,6 +2556,7 @@ if __name__ == "__main__":
         elif cmd == "--lastposts": cli_lastposts()
         elif cmd == "--importsongs": import_saved_songs()
         elif cmd == "--selftest": self_test(send=False)
+        elif cmd == "--why": print(why_no_post())
         else: print("Use: --check | --reeltest | --lastposts | --run | --idea \"text\" | --exact \"text\" | --status")
         sys.exit(0)
     if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()

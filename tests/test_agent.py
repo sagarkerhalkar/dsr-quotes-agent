@@ -108,3 +108,44 @@ def test_self_test_runs_offline(monkeypatch):
     monkeypatch.setattr(agent, "music_on", lambda: False)
     res = agent.self_test(send=False)
     assert res[0].startswith("✅ Card") and res[1].startswith("✅ Hinglish")
+
+# ---------------- "why no post?" ----------------
+def _card(status, **kw):
+    return dict({"text": "A line long enough to be a card.", "status": status, "image": "x.jpg"}, **kw)
+
+def test_why_no_approved_cards():
+    agent.save(agent.QUEUE_FILE, {"a1": _card("pending")})
+    r = agent.why_no_post(check_instagram=False)
+    assert "No APPROVED cards" in r and "1 are waiting" in r
+
+def test_why_day_off():
+    agent.set_today(0)
+    assert "day off" in agent.why_no_post(check_instagram=False)
+
+def test_why_shows_last_failure():
+    agent.save(agent.QUEUE_FILE, {"a1": _card("scheduled", sched_order=1)})
+    agent.note_try("FAILED - Invalid OAuth access token")
+    r = agent.why_no_post(check_instagram=False)
+    assert "Invalid OAuth" in r and "FAILED" in r
+
+@pytest.mark.parametrize("t", ["its not sending the post why", "post kyu nahi gaya", "aaj post nahi gayi"])
+def test_why_words(t):
+    assert agent._has(" " + t + " ", *agent.WHY_WORDS)
+
+def test_scheduled_card_is_posted_when_due(monkeypatch):
+    """The poster's path: a due slot + an approved card -> publish is called and the card is marked posted."""
+    agent.save(agent.QUEUE_FILE, {"a1": _card("scheduled", sched_order=1)})
+    monkeypatch.setattr(agent, "publish", lambda item, cap: ("123", "as a photo"))
+    monkeypatch.setattr(agent, "attach_caption", lambda *a, **k: None)
+    with agent.lock:
+        q = agent.load(agent.QUEUE_FILE, {}); q["a1"]["status"] = "pending"; q["a1"]["_force"] = True; agent.save(agent.QUEUE_FILE, q)
+    agent.handle_decision("now:a1", "schedule")
+    assert agent.load(agent.QUEUE_FILE, {})["a1"]["status"] == "posted"
+
+def test_failed_post_goes_back_to_queue(monkeypatch, sandbox):
+    agent.save(agent.QUEUE_FILE, {"a1": _card("pending", _force=True)})
+    def boom(*a): raise RuntimeError("Instagram said no")
+    monkeypatch.setattr(agent, "publish", boom)
+    agent.handle_decision("now:a1", "schedule")
+    assert agent.load(agent.QUEUE_FILE, {})["a1"]["status"] == "scheduled"
+    assert any("Instagram said no" in m for m in sandbox)

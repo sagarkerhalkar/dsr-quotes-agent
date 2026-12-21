@@ -777,7 +777,9 @@ def write_caption(quote):
     return FALLBACK_CAPTIONS[sum(map(ord, quote)) % len(FALLBACK_CAPTIONS)]
 
 def full_caption(item):
-    return f"{item.get('caption') or ''}\n\n{HASHTAGS()}".strip()
+    c = (item.get("caption") or "").strip()
+    if len(c) < 20: c = write_caption(item.get("text", ""))      # never post with only hashtags
+    return f"{c}\n\n{HASHTAGS()}".strip()
 
 def attach_caption(qid, text):
     c = write_caption(text)
@@ -2389,6 +2391,70 @@ def scheduler():
                 threading.Thread(target=daily_run).start()
         time.sleep(30)
 
+# ---------------------------------------------------------------- keeping itself healthy (no commands needed)
+CODE_FILES = [HERE / "agent.py", HERE / "render.py"]
+
+def _code_stamp():
+    return tuple(f.stat().st_mtime for f in CODE_FILES if f.exists())
+
+def reassign_music(only_repeats=True):
+    """Waiting/approved cards get songs again from the FULL list, one after another (fixes old repeats)."""
+    pool = all_my_songs()
+    if len(pool) < 2: return 0
+    q = load(QUEUE_FILE, {}); n = 0
+    for k, v in q.items():
+        if v.get("status") in ("pending", "scheduled"):
+            info = attach_music(k, v["text"]); n += bool(info)
+    return n
+
+def no_approved_warning(now=None):
+    """Message once a day if today's posts can't go because nothing is approved."""
+    now = now or dt.datetime.now(IST); today = now.date()
+    need = posts_for(today) - posted_on(today)
+    if need <= 0: return None
+    hh, mm = map(int, time_for(today).split(":"))
+    post_at = dt.datetime(today.year, today.month, today.day, hh, mm, tzinfo=IST)
+    if not (post_at - dt.timedelta(hours=2) <= now <= post_at + dt.timedelta(hours=3)): return None
+    q = load(QUEUE_FILE, {})
+    sched = sum(1 for x in q.values() if x.get("status") == "scheduled")
+    if sched >= need: return None
+    st = load(SETTINGS_FILE, {})
+    if st.get("warned_no_approved") == today.isoformat(): return None
+    st["warned_no_approved"] = today.isoformat(); save(SETTINGS_FILE, st)
+    waiting = sum(1 for x in q.values() if x.get("status") == "pending")
+    msg = (f"⚠️ Today's post at {nice_time(time_for(today))} can't go: no card is approved yet.\n"
+           f"{waiting} card(s) are waiting. Tap ✅ Approve on the ones you like, or write: sab approve kar do")
+    notify(msg); return msg
+
+def caretaker():
+    """Every few minutes: restart on new code, fill missing captions, warn if nothing is approved."""
+    stamp = _code_stamp(); last_caps = 0
+    while True:
+        time.sleep(60)
+        try:
+            if _code_stamp() != stamp:      # update.ps1 or the auto-update task brought new code
+                tg_text("🔄 New version downloaded - restarting in a moment. You'll get a self-test message.")
+                print("new code on disk - restarting", flush=True); time.sleep(3); os._exit(0)
+            no_approved_warning()
+            if time.time() - last_caps > 1800 and has_ai():   # captions the AI couldn't write earlier
+                last_caps = time.time()
+                q = load(QUEUE_FILE, {})
+                for k, v in q.items():
+                    if v.get("status") in ("pending", "scheduled") and len((v.get("caption") or "").strip()) < 20:
+                        c = write_caption(v["text"])
+                        with lock:
+                            qq = load(QUEUE_FILE, {}); qq[k]["caption"] = c; save(QUEUE_FILE, qq)
+        except Exception as e:
+            print("caretaker:", _hide(e), flush=True)
+
+def fix_music_once():
+    """When the song list grows (e.g. saved songs imported), give waiting cards songs from the whole list."""
+    n = len(all_my_songs()); st = load(SETTINGS_FILE, {})
+    if n >= 3 and st.get("music_pool_size") != n:
+        st["music_pool_size"] = n; save(SETTINGS_FILE, st)
+        k = reassign_music()
+        if k: tg_text(f"🎵 Songs re-chosen for {k} waiting card(s) from all your {n} songs - no more same 2 songs.")
+
 # ---------------------------------------------------------------- command-line tests
 def _hide(msg):
     msg = str(msg)
@@ -2416,6 +2482,7 @@ def self_test(send=True):
         n = len(all_my_songs())
         if not n: raise RuntimeError("koi song nahi mila")
         saved = len(json.loads(SAVED_SONGS.read_text(encoding="utf-8")).get("songs", [])) if SAVED_SONGS.exists() else 0
+        if n < 5: raise RuntimeError(f"sirf {n} song mile - Instagram ne saved songs nahi diye. Telegram pe song FILE bhejo 📎")
         return f"{n} songs baari-baari chalenge (saved list mein {saved})"
     def token():
         if not music_on(): raise RuntimeError("music token nahi hai")
@@ -2570,7 +2637,8 @@ if __name__ == "__main__":
         if bad: save(QUEUE_FILE, q); print(f"removed {bad} broken card(s)", flush=True)
     threading.Thread(target=lambda: (time.sleep(25), self_test()), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(20), token_watch()), daemon=True).start()
-    threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs()), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs(), fix_music_once()), daemon=True).start()
+    threading.Thread(target=caretaker, daemon=True).start()
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
     print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)

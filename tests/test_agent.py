@@ -149,3 +149,40 @@ def test_failed_post_goes_back_to_queue(monkeypatch, sandbox):
     agent.handle_decision("now:a1", "schedule")
     assert agent.load(agent.QUEUE_FILE, {})["a1"]["status"] == "scheduled"
     assert any("Instagram said no" in m for m in sandbox)
+
+# ---------------- posting & music health ----------------
+def _at(h, m=0):
+    d = dt.datetime.now(agent.IST).date()
+    return dt.datetime(d.year, d.month, d.day, h, m, tzinfo=agent.IST)
+
+def test_warns_once_when_nothing_is_approved(sandbox, monkeypatch):
+    monkeypatch.setattr(agent, "posted_on", lambda d: 0)
+    agent.save(agent.QUEUE_FILE, {"a": {"text": "x", "status": "pending"}})
+    assert agent.no_approved_warning(_at(15, 0))
+    assert agent.no_approved_warning(_at(15, 30)) is None
+    assert any("no card is approved" in m for m in sandbox)
+
+def test_no_warning_when_cards_are_approved(sandbox, monkeypatch):
+    monkeypatch.setattr(agent, "posted_on", lambda d: 0)
+    agent.save(agent.QUEUE_FILE, {f"a{i}": {"text": "x", "status": "scheduled"} for i in range(30)})
+    assert agent.no_approved_warning(_at(15, 0)) is None
+
+def test_no_warning_in_the_morning(sandbox, monkeypatch):
+    monkeypatch.setattr(agent, "posted_on", lambda d: 0)
+    agent.save(agent.QUEUE_FILE, {"a": {"text": "x", "status": "pending"}})
+    assert agent.no_approved_warning(_at(9, 0)) is None
+
+def test_old_cards_get_songs_from_the_whole_list(monkeypatch):
+    monkeypatch.setattr(agent, "music_on", lambda: True)
+    agent.MY_MUSIC.mkdir()
+    for i in range(2): (agent.MY_MUSIC / f"song{i}.mp3").write_bytes(b"x")
+    agent.save(agent.MUSIC_PREFS, {"fav": {str(100 + i): {"title": f"Saved {i}", "artist": "A"} for i in range(19)}, "block": []})
+    agent.save(agent.QUEUE_FILE, {f"c{i}": {"text": "t", "status": "pending",
+                                            "music": {"audio_id": f"file:song{i % 2}.mp3"}} for i in range(10)})
+    agent.fix_music_once()
+    ids = [v["music"]["audio_id"] for v in agent.load(agent.QUEUE_FILE, {}).values()]
+    assert len(set(ids)) == 10
+
+def test_never_posts_only_hashtags(monkeypatch):
+    monkeypatch.setattr(agent, "write_caption", lambda t: "A real caption paragraph written for this card.")
+    assert agent.full_caption({"text": "q", "caption": ""}).startswith("A real caption")

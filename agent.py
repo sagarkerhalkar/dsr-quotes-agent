@@ -1703,7 +1703,11 @@ def telegram_loop():
                     cq = u["callback_query"]
                     if str(cq["message"]["chat"]["id"]) != str(E("TELEGRAM_CHAT_ID")): continue
                     requests.post(f"{TG}/answerCallbackQuery", data={"callback_query_id": cq["id"]})
-                    if cq["data"].startswith("sf:"):
+                    if cq["data"] == "all:ok":
+                        threading.Thread(target=approve_all).start()
+                    elif cq["data"] == "all:show":
+                        threading.Thread(target=resend_pending_to_telegram).start()
+                    elif cq["data"].startswith("sf:"):
                         star_song(cq["data"][3:])
                     else:
                         handle_decision(cq["data"], "Telegram")
@@ -2407,24 +2411,44 @@ def reassign_music(only_repeats=True):
             info = attach_music(k, v["text"]); n += bool(info)
     return n
 
-def no_approved_warning(now=None):
-    """Message once a day if today's posts can't go because nothing is approved."""
+def tg_buttons(msg, rows):
+    """A Telegram message with tap buttons. rows = [[(label, data), ...], ...]"""
+    if not E("TELEGRAM_BOT_TOKEN"): return False
+    kb = {"inline_keyboard": [[{"text": l, "callback_data": d} for l, d in row] for row in rows]}
+    try:
+        return requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "text": msg,
+                             "reply_markup": json.dumps(kb)}, timeout=30).json().get("ok", False)
+    except Exception as e:
+        print("TELEGRAM BUTTONS FAILED:", _hide(e), flush=True); return False
+
+def approval_reminder(now=None):
+    """Keeps reminding on Telegram while cards wait for approval:
+    every REMIND_EVERY_MIN (default 120) minutes from 9 AM to 9 PM, and every 30 minutes in the
+    2 hours before today's post time if today's post has no approved card. Returns the message sent (or None)."""
     now = now or dt.datetime.now(IST); today = now.date()
-    need = posts_for(today) - posted_on(today)
-    if need <= 0: return None
+    q = load(QUEUE_FILE, {})
+    waiting = sum(1 for x in q.values() if x.get("status") == "pending")
+    if not waiting: return None
+    sched = sum(1 for x in q.values() if x.get("status") == "scheduled")
+    need = max(0, posts_for(today) - posted_on(today))
     hh, mm = map(int, time_for(today).split(":"))
     post_at = dt.datetime(today.year, today.month, today.day, hh, mm, tzinfo=IST)
-    if not (post_at - dt.timedelta(hours=2) <= now <= post_at + dt.timedelta(hours=3)): return None
-    q = load(QUEUE_FILE, {})
-    sched = sum(1 for x in q.values() if x.get("status") == "scheduled")
-    if sched >= need: return None
+    urgent = need > sched and post_at - dt.timedelta(hours=2) <= now <= post_at + dt.timedelta(hours=3)
+    if not urgent and not 9 <= now.hour < 21: return None          # no messages at night
+    every = 30 if urgent else int(E("REMIND_EVERY_MIN", "120"))
     st = load(SETTINGS_FILE, {})
-    if st.get("warned_no_approved") == today.isoformat(): return None
-    st["warned_no_approved"] = today.isoformat(); save(SETTINGS_FILE, st)
-    waiting = sum(1 for x in q.values() if x.get("status") == "pending")
-    msg = (f"⚠️ Today's post at {nice_time(time_for(today))} can't go: no card is approved yet.\n"
-           f"{waiting} card(s) are waiting. Tap ✅ Approve on the ones you like, or write: sab approve kar do")
-    notify(msg); return msg
+    try: last = dt.datetime.fromisoformat(st.get("last_reminder", ""))
+    except Exception: last = None
+    if last and now - last < dt.timedelta(minutes=every): return None
+    st["last_reminder"] = now.isoformat(); save(SETTINGS_FILE, st)
+    if urgent:
+        msg = (f"⚠️ Today's post at {nice_time(time_for(today))} can't go: no card is approved yet.\n"
+               f"{waiting} card(s) are waiting for you.")
+    else:
+        msg = f"🔔 {waiting} card(s) are waiting for your approval. ({sched} approved and scheduled.)"
+    msg += "\nTap ✅ on the cards you like, or approve all of them here:"
+    tg_buttons(msg, [[("✅ Approve all", "all:ok"), ("📲 Show me the cards", "all:show")]])
+    return msg
 
 def caretaker():
     """Every few minutes: restart on new code, fill missing captions, warn if nothing is approved."""
@@ -2435,7 +2459,7 @@ def caretaker():
             if _code_stamp() != stamp:      # update.ps1 or the auto-update task brought new code
                 tg_text("🔄 New version downloaded - restarting in a moment. You'll get a self-test message.")
                 print("new code on disk - restarting", flush=True); time.sleep(3); os._exit(0)
-            no_approved_warning()
+            approval_reminder()
             if time.time() - last_caps > 1800 and has_ai():   # captions the AI couldn't write earlier
                 last_caps = time.time()
                 q = load(QUEUE_FILE, {})

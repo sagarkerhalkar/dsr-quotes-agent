@@ -155,22 +155,31 @@ def _at(h, m=0):
     d = dt.datetime.now(agent.IST).date()
     return dt.datetime(d.year, d.month, d.day, h, m, tzinfo=agent.IST)
 
-def test_warns_once_when_nothing_is_approved(sandbox, monkeypatch):
-    monkeypatch.setattr(agent, "posted_on", lambda d: 0)
-    agent.save(agent.QUEUE_FILE, {"a": {"text": "x", "status": "pending"}})
-    assert agent.no_approved_warning(_at(15, 0))
-    assert agent.no_approved_warning(_at(15, 30)) is None
-    assert any("no card is approved" in m for m in sandbox)
+def _pending(n=3):
+    agent.save(agent.QUEUE_FILE, {f"p{i}": {"text": "x", "status": "pending"} for i in range(n)})
 
-def test_no_warning_when_cards_are_approved(sandbox, monkeypatch):
-    monkeypatch.setattr(agent, "posted_on", lambda d: 0)
-    agent.save(agent.QUEUE_FILE, {f"a{i}": {"text": "x", "status": "scheduled"} for i in range(30)})
-    assert agent.no_approved_warning(_at(15, 0)) is None
+def test_keeps_reminding_every_2_hours(sandbox, monkeypatch):
+    monkeypatch.setattr(agent, "tg_buttons", lambda m, r: sandbox.append(m))
+    _pending()
+    assert agent.approval_reminder(_at(10, 0))
+    assert agent.approval_reminder(_at(11, 0)) is None      # too soon
+    assert agent.approval_reminder(_at(12, 5))              # 2 hours later: again
+    assert "waiting for your approval" in sandbox[-1]
 
-def test_no_warning_in_the_morning(sandbox, monkeypatch):
+def test_reminds_every_30_min_before_post_time(sandbox, monkeypatch):
+    monkeypatch.setattr(agent, "tg_buttons", lambda m, r: sandbox.append(m))
     monkeypatch.setattr(agent, "posted_on", lambda d: 0)
-    agent.save(agent.QUEUE_FILE, {"a": {"text": "x", "status": "pending"}})
-    assert agent.no_approved_warning(_at(9, 0)) is None
+    _pending()
+    assert agent.approval_reminder(_at(14, 30))
+    assert agent.approval_reminder(_at(15, 1))
+    assert "can't go" in sandbox[-1]
+
+def test_no_reminder_at_night_or_when_nothing_waits(sandbox, monkeypatch):
+    monkeypatch.setattr(agent, "tg_buttons", lambda m, r: sandbox.append(m))
+    _pending()
+    assert agent.approval_reminder(_at(23, 30)) is None
+    agent.save(agent.QUEUE_FILE, {})
+    assert agent.approval_reminder(_at(10, 0)) is None
 
 def test_old_cards_get_songs_from_the_whole_list(monkeypatch):
     monkeypatch.setattr(agent, "music_on", lambda: True)

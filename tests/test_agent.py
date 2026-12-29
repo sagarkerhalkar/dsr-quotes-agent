@@ -364,3 +364,13 @@ def test_second_page_keys_survive_flask_dotenv(tmp_path):
     finally:
         shutil.rmtree(d, ignore_errors=True)
         if not had: main_env.unlink()
+
+def test_listen_and_keys(monkeypatch, tmp_path):
+    assert agent.understand("gaana sunao")[0] == "ls" and agent.understand("gaana badlo")[0] == "mu"
+    monkeypatch.setattr(agent, "DATA", tmp_path)
+    (tmp_path / ".env").write_text("PAGE_LABEL=x\nIG_USER_ID=\n", encoding="utf-8")
+    agent._save_keys({"IG_USER_ID": "17841400000000000", "IG_MUSIC_TOKEN": "abc"})
+    txt = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "PAGE_LABEL=x" in txt and "IG_USER_ID=17841400000000000" in txt and "IG_MUSIC_TOKEN=abc" in txt
+    html = agent.app.test_client().get("/keys").get_data(as_text=True)
+    assert "Save keys" in html and "type=password" in html

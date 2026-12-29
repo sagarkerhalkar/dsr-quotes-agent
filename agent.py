@@ -724,7 +724,8 @@ def send_preview(qid, text, path, source):
                                    {"text": "🔄 Change", "callback_data": f"re:{qid}"},
                                    {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]
               + [[{"text": "✍️ New caption", "callback_data": f"cp:{qid}"}]
-                 + ([{"text": "🎵 Change music", "callback_data": f"mu:{qid}"}] if m else [])]}
+                 + ([{"text": "🎵 Change music", "callback_data": f"mu:{qid}"},
+                     {"text": "🔊 Listen", "callback_data": f"ls:{qid}"}] if m else [])]}
         for chat in CHAT_IDS():
           try:
             for attempt in range(4):
@@ -917,6 +918,26 @@ def attach_caption(qid, text):
     with lock:
         q = load(QUEUE_FILE, {}); q[qid]["caption"] = c; save(QUEUE_FILE, q)
     return c
+
+def send_song(qid, note=""):
+    """Sends the card's song as an audio file on Telegram (works for waiting AND approved cards)."""
+    v = load(QUEUE_FILE, {}).get(qid) or {}
+    m = v.get("music")
+    if not m: return tg_text("This card has no song yet. Reply to it with: gaana badlo")
+    try:
+        sf = Path(song_file({**m, "display_artist": m.get("artist", ""), "download_url": m.get("preview", "")})
+                  if music_on() else _song_from_main(m))
+    except Exception as e:
+        return tg_text(f"⚠️ Couldn't get the song '{m.get('title', '?')}' right now ({_hide(e)[:80]}). Try: gaana badlo")
+    cap = (note + "\n" if note else "") + f"🎵 {m.get('title', '?')} - {m.get('artist', '')}\n\"{v.get('text', '')[:120]}\""
+    for chat in CHAT_IDS():
+        try:
+            with open(sf, "rb") as af:
+                requests.post(f"{TG}/sendAudio", data={"chat_id": chat, "caption": cap[:1000], "title": m.get("title", "song"),
+                              "performer": m.get("artist", "")}, files={"audio": (sf.stem + ".m4a", af, "audio/mp4")},
+                              timeout=120)
+        except Exception as e:
+            print("telegram: song not sent:", _hide(e)[:120], flush=True)
 
 def resend_one(qid):
     v = load(QUEUE_FILE, {}).get(qid)
@@ -1398,7 +1419,7 @@ def handle_decision(data, who):
         q = load(QUEUE_FILE, {})
         item = q.get(qid)
         if not item or item["status"] not in ("pending", "scheduled") or (
-                item["status"] == "scheduled" and action not in ("now", "unq")):
+                item["status"] == "scheduled" and action not in ("now", "unq", "mu", "ls")):
             return notify(f"{qid}: already handled or not found.")
         if action == "unq":   # take it out of the queue, back to waiting
             item["status"] = "pending"; save(QUEUE_FILE, q)
@@ -1407,11 +1428,15 @@ def handle_decision(data, who):
             remember_caption("disliked", item.get("caption", ""))
             threading.Thread(target=lambda: (attach_caption(qid, item["text"]), resend_one(qid))).start()
             return
+        if action == "ls":   # 🔊 send this card's song on Telegram
+            threading.Thread(target=send_song, args=(qid,)).start(); return
         if action == "mu":
             cur = (item.get("music") or {}).get("audio_id")
             if item.get("music"): remember_song("disliked", item["music"])
+            sched = item["status"] == "scheduled"
             threading.Thread(target=lambda: (attach_music(qid, item["text"], avoid=cur),
-                                             resend_one(qid))).start()
+                                             send_song(qid, "🎵 New song for this approved post:") if sched
+                                             else resend_one(qid))).start()
             return
         if action == "ok":   # ✅ Approve = add to the posting queue
             item["status"] = "scheduled"; item["sched_order"] = time.time(); save(QUEUE_FILE, q)
@@ -1633,6 +1658,7 @@ def understand(text):
     if words > 6: return None, None          # longer text = an idea for a new card
     # --- card actions (used when you reply to a card)
     if _has(t, "caption", "capshan", "captn", "capchon", "kapshan", "captun"): return "cp", None
+    if _has(t, "sunao", "suna do", "sunado", "sunna", "sunaao", "listen", "play", "bajao", "baja do", "suno"): return "ls", None
     if _has(t, "song", "music", "gaana", "gana", "gaane", "sangeet", "audio"): return "mu", None
     if _has(t, "abhi post", "post now", "turant", "abhi daalo", "abhi dalo", "abhi bhejo"): return "now", None
     if _has(t, "reject", "hatao", "hata do", "nahi chahiye", "nahin chahiye", "delete", "mat dalo", "bekar", "no", "nahi"): return "no", None
@@ -1949,7 +1975,7 @@ def handle_update(u):
             k = card_for_reply(msg)
             if k and _has(" " + t.lower() + " ", *CAPTION_WORDS):   # only the caption changes
                 threading.Thread(target=caption_reply, args=(k, t)).start(); return
-            if k and act in ("cp", "mu", "now", "no", "re", "ok"):
+            if k and act in ("cp", "mu", "now", "no", "re", "ok", "ls"):
                 threading.Thread(target=handle_decision, args=(f"{act}:{k}", "Telegram")).start()
                 return
             if not act:   # you replied with your own words -> corrected new card
@@ -1961,7 +1987,7 @@ def handle_update(u):
             if act in ("today", "tomorrow", "perday", "more") and n is None:
                 tg_text("Kitni? Number ke saath likho, jaise: aaj 4 post"); return
             threading.Thread(target=do_setting, args=(act, n)).start(); return
-        if act in ("cp", "mu", "now", "no", "re", "ok"):
+        if act in ("cp", "mu", "now", "no", "re", "ok", "ls"):
             tg_text("Kis card ke liye? Us card pe ↩️ REPLY karke likho (card pe swipe karo)."); return
     if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
     elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
@@ -2213,7 +2239,8 @@ def nav_html(active="cards"):
         mine = name == PAGE
         tabs += (f"<span style='display:inline-block;margin-right:14px'>"
                  + tab(pre + "/", "🖼 " + escape(label), mine and active == "cards")
-                 + tab(pre + "/analytics", "📊 Analytics", mine and active == "analytics") + "</span>")
+                 + tab(pre + "/analytics", "📊 Analytics", mine and active == "analytics")
+                 + tab(pre + "/keys", "🔑", mine and active == "keys") + "</span>")
     tabs += tab(base + "/analytics?all=1", "📈 Both channels", active == "all")
     return f"<div style='margin-bottom:18px;border-bottom:1px solid #333;padding-bottom:10px'>{tabs}</div>"
 
@@ -2255,10 +2282,12 @@ def refresh_stats():
             "fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink,"
                       "thumbnail_url,media_url", "limit": 20, "access_token": tok}, timeout=25).json().get("data", [])
         note = ""
+        # insights: try the posting key, then the Facebook-login (music) key, which may have the insights permission
+        tries = [(G, tok)] + ([(f"https://graph.facebook.com/{GV()}", E("IG_MUSIC_TOKEN"))] if E("IG_MUSIC_TOKEN") else [])
         for m in media:
-            for metrics in ("views,reach,saved,shares,total_interactions", "reach,saved,shares,total_interactions",
-                            "reach,saved", "reach"):
-                r = requests.get(f"{G}/{m['id']}/insights", params={"metric": metrics, "access_token": tok},
+            for (GG, tk), metrics in [(t, mt) for t in tries for mt in ("views,reach,saved,shares,total_interactions",
+                                      "reach,saved,shares,total_interactions", "reach,saved", "reach")]:
+                r = requests.get(f"{GG}/{m['id']}/insights", params={"metric": metrics, "access_token": tk},
                                  timeout=20).json()
                 if "error" not in r:
                     for it in r.get("data", []):
@@ -2330,6 +2359,63 @@ def song_audio(audio_id):
         except Exception as e:
             return f"could not load the song: {_hide(e)[:120]}", 404
     return send_file(str(f), mimetype="audio/mp4")
+
+KEY_NAMES = (("IG_USER_ID", "Instagram account ID (numbers)"), ("IG_ACCESS_TOKEN", "Posting key (access token)"),
+             ("IG_MUSIC_TOKEN", "Music + analytics key (Facebook-login token)"))
+
+def _save_keys(new):
+    """Writes this channel's Instagram keys into its own .env (keeps every other line)."""
+    f = DATA / ".env"
+    lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    done = set()
+    for i, l in enumerate(lines):
+        k = l.split("=", 1)[0].strip()
+        if k in new: lines[i] = f"{k}={new[k]}"; done.add(k)
+    lines += [f"{k}={v}" for k, v in new.items() if k not in done]
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+@app.route("/keys", methods=["GET", "POST"])
+def keys_page():
+    """Paste this channel's Instagram keys here (this computer only). Saved into the channel's own .env."""
+    if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
+    msg = ""
+    if request.method == "POST":
+        if request.form.get("t") != PORTAL_TOKEN: return "expired page, go back and refresh", 403
+        new = {k: request.form.get(k, "").strip() for k, _ in KEY_NAMES if request.form.get(k, "").strip()}
+        if new.get("IG_USER_ID") and not new["IG_USER_ID"].isdigit():
+            msg = "⚠️ The account ID must be only numbers."
+        elif new:
+            test = ""
+            try:
+                r = requests.get(f"https://graph.facebook.com/{GV()}/{new.get('IG_USER_ID') or E('IG_USER_ID')}",
+                                 params={"fields": "username,followers_count",
+                                         "access_token": new.get("IG_ACCESS_TOKEN") or new.get("IG_MUSIC_TOKEN") or E("IG_ACCESS_TOKEN")},
+                                 timeout=20).json()
+                test = (f"✅ Instagram says this is @{r['username']} ({r.get('followers_count', '?')} followers)."
+                        if "username" in r else f"⚠️ Instagram didn't accept it: {r.get('error', {}).get('message', r)}")
+            except Exception as e:
+                test = f"⚠️ Couldn't check right now: {_hide(e)[:80]}"
+            if PAGE and new.get("IG_USER_ID") and new["IG_USER_ID"] == (dotenv_values(HERE / ".env").get("IG_USER_ID")):
+                msg = "⛔ That is the @digrajsir.says account ID. This channel needs its OWN account ID. Nothing saved."
+            else:
+                _save_keys(new)
+                msg = test + " Saved. This channel restarts in about a minute to use the new keys."
+                threading.Thread(target=lambda: (time.sleep(3), os._exit(0)), daemon=True).start()
+    rows = ""
+    for k, label in KEY_NAMES:
+        v = E(k) or ""
+        state = f"✅ set (ends …{escape(v[-4:])})" if v else "❌ not set"
+        rows += (f"<p><b>{label}</b> <small>{state}</small><br><input type=password name={k} autocomplete=off "
+                 f"placeholder='paste new value (leave empty to keep)' style='width:90%;padding:9px;border-radius:6px;"
+                 f"border:1px solid #444;background:#222;color:#eee'></p>")
+    label = E("PAGE_LABEL") or ("@" + PAGE if PAGE else "@digrajsir.says")
+    return f"""<html><head><meta charset=utf-8><title>Keys</title><style>body{{font-family:sans-serif;background:#111;
+color:#eee;padding:24px;max-width:900px;margin:auto}} button{{background:#1d9bf0;color:#fff;border:0;border-radius:6px;
+padding:10px 16px;cursor:pointer}} .msg{{background:#1f3b26;padding:10px;border-radius:8px}}</style></head><body>
+{nav_html('keys')}<h2>🔑 Instagram keys for {escape(label)}</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
+<p>Paste the values here (they stay on this computer, in this channel's own .env file, and are never shown again).</p>
+<form method=post action=/keys><input type=hidden name=t value={PORTAL_TOKEN}>{rows}<button>💾 Save keys</button></form>
+</body></html>"""
 
 @app.post("/stats_refresh")
 def stats_refresh():
@@ -2434,14 +2520,24 @@ def portal():
         + f"{btn(k,'ok','✅ Approve','#1a7f37')} {btn(k,'now','🚀 Post now','#0969da')} {btn(k,'re','🔄 Change','#555')} {btn(k,'no','❌ Reject','#a40e26')}</div>"
         for k, v in pending) or "<p>No cards waiting. Make some below 👇</p>"
     sched = plan()
+    def song_cell(k):
+        m = q[k].get("music")
+        if not m: return "<small>no song</small>"
+        return (f"<small>🎵 {escape(m.get('title', '?'))} - {escape(m.get('artist', ''))}</small><br>"
+                f"<audio controls preload=none data-max='{E('REEL_SECONDS', '8')}' src='{escape(song_src(m))}' "
+                f"style='width:220px;height:32px'></audio>")
     sched_rows = "".join(
-        f"<tr><td><b>{escape(w)}</b></td><td>{escape(q[k]['text'][:80])}</td>"
-        f"<td>{btn(k,'now','🚀 Post now','#0969da')} {btn(k,'unq','↩ Remove','#555')}</td></tr>" for k, w in sched)
+        f"<tr><td><b>{escape(w)}</b></td><td><img src='/img/{k}' width=70 style='border-radius:6px'></td>"
+        f"<td>{escape(q[k]['text'][:80])}</td><td>{song_cell(k)}</td>"
+        f"<td>{btn(k,'now','🚀 Post now','#0969da')} {btn(k,'mu','🎵 Change music','#6f42c1')} "
+        f"{btn(k,'unq','↩ Remove','#555')}</td></tr>" for k, w in sched)
     done = "".join(f"<li>{escape(v['text'][:90])} <small>({v.get('posted_on','')})</small></li>" for k, v in posted)
     rows = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in _status_rows().items())
     msg = _flash.pop("msg", "") ; _flash["msg"] = ""
     form = lambda action, field: (f"<form method=post action=/{action}><input type=hidden name=t value={T}>{field}")
-    return f"""<html><head><meta charset=utf-8><title>DSR Agent{(' - ' + PAGE) if PAGE else ''}</title><meta http-equiv=refresh content={10 if PROGRESS["busy"] else 60}>
+    return f"""<html><head><meta charset=utf-8><title>DSR Agent{(' - ' + PAGE) if PAGE else ''}</title>
+<script>setInterval(function(){{var busy=[].some.call(document.querySelectorAll('audio'),function(a){{return !a.paused}})
+||(document.activeElement&&/INPUT|TEXTAREA/.test(document.activeElement.tagName));if(!busy)location.reload()}},{10000 if PROGRESS["busy"] else 60000});</script>
 <style>body{{font-family:sans-serif;background:#111;color:#eee;padding:24px;max-width:1100px;margin:auto}}
 td{{padding:6px 14px;border-bottom:1px solid #333}} .card{{display:inline-block;vertical-align:top;width:300px;
 background:#1c1c1c;border:1px solid #333;border-radius:12px;padding:10px;margin:8px}} .card img{{width:100%;border-radius:8px}}

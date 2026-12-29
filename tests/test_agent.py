@@ -378,3 +378,21 @@ def test_listen_and_keys(monkeypatch, tmp_path):
 def test_voice_bans_ai_templates():
     v = agent.VOICE
     assert "BANNED TEMPLATES" in v and "Pick one" in v and "observation" in v.lower()
+
+def test_second_page_may_share_the_facebook_key_but_not_the_account(tmp_path):
+    import subprocess, sys, shutil
+    d = agent.HERE / "pages" / "safetest3"; d.mkdir(parents=True, exist_ok=True)
+    (d / "page.conf").write_text("PORT=2197\nIG_USER_ID=222\nIG_MUSIC_TOKEN=SHARED\n", encoding="utf-8")
+    main_env = agent.HERE / ".env"; had = main_env.exists()
+    if not had: main_env.write_text("IG_USER_ID=111\nIG_MUSIC_TOKEN=SHARED\n", encoding="utf-8")
+    try:
+        code = ("import sys; sys.argv=['agent.py','--page','safetest3']; import agent; "
+                "print(agent.E('IG_USER_ID'), agent.E('IG_MUSIC_TOKEN'))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=agent.HERE, capture_output=True, text=True).stdout.strip().splitlines()[-1]
+        assert out == "222 SHARED"
+        (d / "page.conf").write_text("PORT=2197\nIG_USER_ID=111\nIG_MUSIC_TOKEN=SHARED\n", encoding="utf-8")
+        out = subprocess.run([sys.executable, "-c", code], cwd=agent.HERE, capture_output=True, text=True).stdout.strip().splitlines()[-1]
+        assert out == "None None"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        if not had: main_env.unlink()

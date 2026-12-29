@@ -55,9 +55,11 @@ if PAGE:
                 if _v not in (None, ""): os.environ[_k] = _v
     # double safety: anything still equal to the MAIN page's Instagram keys is removed
     _main = dotenv_values(HERE / ".env") if (HERE / ".env").exists() else {}
-    for _k in ("IG_USER_ID", "IG_ACCESS_TOKEN", "IG_MUSIC_TOKEN", "IG_API_HOST"):
-        if _k in os.environ and _main.get(_k) and os.environ[_k] == _main.get(_k) and _k != "IG_API_HOST":
-            os.environ.pop(_k)
+    # The account ID decides where a post goes. One Facebook-login key may serve both pages, so the keys are
+    # only dropped when this page has no own account ID (or the main page's ID).
+    if not os.environ.get("IG_USER_ID") or os.environ.get("IG_USER_ID") == _main.get("IG_USER_ID"):
+        for _k in ("IG_USER_ID", "IG_ACCESS_TOKEN", "IG_MUSIC_TOKEN"):
+            os.environ.pop(_k, None)
     os.environ["FLASK_SKIP_DOTENV"] = "1"
     _OWN_IG = {k: v for k, v in os.environ.items() if k.startswith("IG_")}
     _env_get = os.environ.get

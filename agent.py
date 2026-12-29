@@ -42,8 +42,10 @@ PAGE = PAGE or E("DSR_PAGE", "")
 DATA = HERE / "pages" / PAGE if PAGE else HERE
 if PAGE:
     DATA.mkdir(parents=True, exist_ok=True)
-    for _k, _v in dotenv_values(DATA / ".env").items():
-        if _v not in (None, ""): os.environ[_k] = _v
+    for _f in ("page.conf", ".env"):          # page.conf = page settings, .env = the page's secret keys
+        if (DATA / _f).exists():
+            for _k, _v in dotenv_values(DATA / _f).items():
+                if _v not in (None, ""): os.environ[_k] = _v
 OUT = DATA / "out"; OUT.mkdir(exist_ok=True)
 QUEUE_FILE = DATA / "queue.json"
 SEEN_FILE = DATA / "seen_videos.json"
@@ -1904,8 +1906,9 @@ def other_pages():
     """{name: port} for each 2nd page that has keys (pages/<name>/.env with IG_USER_ID)."""
     out = {}
     for d in sorted((HERE / "pages").glob("*")) if (HERE / "pages").exists() else []:
-        if not (d / ".env").exists(): continue
-        v = dotenv_values(d / ".env")
+        v = {}
+        for f in ("page.conf", ".env"):
+            if (d / f).exists(): v.update({k: x for k, x in dotenv_values(d / f).items() if x})
         if v.get("IG_USER_ID"): out[d.name] = int(v.get("PORT") or 2116)
     return out
 

@@ -82,7 +82,7 @@ def test_no_example_asks_politely(sandbox):
     assert "Kaunsa" in sandbox[-1] and not agent.style_examples()[0]
 
 def test_new_lines_never_copy_examples():
-    assert agent.copies_example("Discipline will cost you a few parties, a few friends and lots of sleep. Regret costs 40 years. Pick one.")
+    assert agent.copies_example("Nobody is coming to save your career. Not your parents, not your teacher, not luck. Accept it and grow faster.")
     assert not agent.copies_example("Your phone is not the problem. Your empty evening is.")
 
 # ---------------- music ----------------
@@ -374,3 +374,7 @@ def test_listen_and_keys(monkeypatch, tmp_path):
     assert "PAGE_LABEL=x" in txt and "IG_USER_ID=17841400000000000" in txt and "IG_MUSIC_TOKEN=abc" in txt
     html = agent.app.test_client().get("/keys").get_data(as_text=True)
     assert "Save keys" in html and "type=password" in html
+
+def test_voice_bans_ai_templates():
+    v = agent.VOICE
+    assert "BANNED TEMPLATES" in v and "Pick one" in v and "observation" in v.lower()

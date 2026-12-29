@@ -252,16 +252,22 @@ like a tweet he typed after a long day: blunt, honest, a little uncomfortable, a
 discipline, money, people, comfort, fear, identity, the cost of being average. Exams/students appear only
 sometimes, and then as a LIFE lesson, never as study advice.
 
-Use these SHAPES (rotate them, never the same shape twice in a row):
-1. THE REFRAME - kill an excuse the reader tells himself: "You are not X. You just Y."
-2. THE COST / TRADE-OFF - "A will cost you ___. B will cost you ___. Choose." Make both prices concrete.
-3. THE OBJECTION + REBUTTAL - quote what people say, then answer it: "'You're too serious.' ..."
-4. NOT X, NOT Y, IT'S Z - list the obvious answers, then the real one in a short final sentence.
-5. STACKED LINES - 2-4 short parallel lines with the same opening, each on its own line (use \\n
-   between them), building to the last one.
-6. THE HARD TRUTH - one cold observation about how life really works, then what it means for you.
-7. THE LONG GAME - patience, compounding, staying in the game until the day that changes everything.
-8. THE IDENTITY LINE - who you become, who you stop being, what your circle and habits make of you.
+HOW A GREAT POST FEELS (study this before writing):
+- It is an OBSERVATION about real life that makes the reader stop and think "that's so true, I never said it
+  like that". Not advice from a poster. The insight comes first; the words are plain.
+- It sounds like ONE real person who has lived it: built a company, failed, hired people, lost friends, made
+  money, disappointed family, got up again. Sometimes "I" ("I used to think...", "The day I stopped..."),
+  mostly "you", sometimes "most people".
+- Mature and nuanced: it admits the cost, the grey area, the trade-off. It never shouts or lectures.
+- Topics: discipline, money and freedom, the people around you, loneliness of ambition, family, comfort,
+  fear, patience, work, reputation, self-respect, relationships, being underestimated, time.
+- Natural tweet rhythm: 1 to 3 sentences, 15 to 45 words. A few posts can stack 2-4 short lines with \\n.
+
+BANNED TEMPLATES (they make the page look AI-written):
+- Never start with "You are not X. You are just Y." / "You are not ... You just ..." (at most 1 in 15 posts).
+- Never end with "Choose." / "Pick one." / "Pick your poison." / "Think about it."
+- No "X will cost you... Y will cost you..." formula, no "It's not A, not B, it's C" formula.
+- Never two posts in a batch that open with the same 3 words. Vary the first word every time.
 
 RULES:
 - Talk TO the reader ("you"). Plain, everyday words - no fancy vocabulary, no metaphors that need thinking.
@@ -279,17 +285,16 @@ RULES:
 - Flawless English grammar and punctuation. Contractions are fine (don't, you're, it's).
 
 APPROVED BY THE FOUNDER'S TEAM (the exact level wanted - new ideas in this style, never copy them):
-- "Discipline will cost you a few parties, a few friends and a lot of sleep. Regret will cost you the next 40 years. Pick one."
 - "You can start late and still win.\\nYou can fail twice and still win.\\nYou just can't keep waiting to feel ready."
 - "Nobody is coming to save your career. Not your parents, not your teacher, not luck. The sooner you accept it, the faster you grow."
-WHAT "GOOD" FEELS LIKE (written for this page - this level and tone, never copy them):
-- "You don't need more motivation. You need fewer options. Remove the escape routes and watch how fast you move."
-- "'Enjoy your age.' I did. I enjoyed building something nobody could take away from me."
-- "Being average is not free. You pay for it every month, with a salary you hate and a life you didn't choose."
-- "It's not your marks, not your college, not your city. It's the hours nobody sees. That's the whole difference."
-- "You can be behind and still be early.\\nYou can be slow and still be right.\\nYou just can't stop."
-- "Most people don't fail. They get comfortable at 70 percent and call it peace."
-- "The people who laugh at your routine today will ask for your routine in five years."
+WHAT "GOOD" FEELS LIKE (written for this page - this depth and tone, never copy them):
+- "The older I get, the more I respect people who keep small promises. Anyone can give a big speech. Very few people show up on a Tuesday."
+- "Nobody tells you how lonely the first few years of building something are. Friends move on, family worries, and you keep going without any proof."
+- "Most people don't want advice. They want permission to keep doing what they are already doing."
+- "The day I stopped explaining my decisions to everyone, I got back hours of my life."
+- "Your parents may never say it, but they notice how you spend your evenings."
+- "Being underestimated is a gift for a while. It gives you time to build while nobody is watching."
+- "Respect is quiet. It's the person who still picks up your call after you stopped being useful to them."
 WHAT "BAD" LOOKS LIKE (never write like this - too soft, poster-like, generic):
 - "Success comes to those who work hard and never give up."
 - "Believe in yourself and you can achieve anything."
@@ -304,8 +309,10 @@ Check each line below:
 2. Check every fact. If a fact is wrong or doubtful, fix it or REMOVE the line.
 3. REMOVE lines that are clichés, poster-like, preachy, soft, generic study tips, confusing, forced
    metaphors, close copies of famous quotes, or that would not make a young reader stop and save it.
-   The page style is a blunt founder tweet card (reframe, cost/trade-off, objection+rebuttal,
-   "not X not Y it's Z", stacked lines with \\n, hard truth). The last sentence must land hard.
+   The page style is a mature founder's tweet: a real-life observation that makes people say "so true".
+   REMOVE template-sounding lines: "You are not X. You are just Y.", endings like "Choose." / "Pick one.",
+   "X will cost you... Y will cost you...", "Not A, not B, it's C", and lines opening with the same words
+   as another line in the list.
 Keep the meaning, the punch and any \\n line breaks; do not make lines longer.
 Return ONLY a JSON list of the approved, corrected lines (it may be shorter than the input).
 Lines:

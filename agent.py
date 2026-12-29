@@ -42,6 +42,10 @@ PAGE = PAGE or E("DSR_PAGE", "")
 DATA = HERE / "pages" / PAGE if PAGE else HERE
 if PAGE:
     DATA.mkdir(parents=True, exist_ok=True)
+    # NEVER use the main page's Instagram account or look for a 2nd page: drop those values first
+    for _k in [k for k in os.environ if k.startswith(("IG_", "CARD_", "PAGE_LABEL", "POST_TIME", "DESIGNS", "SIGNOFF",
+                                                      "HASHTAGS_", "PORT"))]:
+        os.environ.pop(_k)
     for _f in ("page.conf", ".env"):          # page.conf = page settings, .env = the page's secret keys
         if (DATA / _f).exists():
             for _k, _v in dotenv_values(DATA / _f).items():

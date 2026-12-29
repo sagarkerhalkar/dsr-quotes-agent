@@ -302,3 +302,15 @@ def test_second_channel_on_same_address(monkeypatch):
         assert "action=/p/inspires/act" in html and "href='http://localhost:2115/'" in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+def test_second_page_never_uses_main_instagram_account(tmp_path):
+    import subprocess, sys, shutil
+    d = agent.HERE / "pages" / "safetest"; d.mkdir(parents=True, exist_ok=True)
+    (d / "page.conf").write_text("PORT=2199\n", encoding="utf-8")
+    try:
+        code = "import sys; sys.argv=['agent.py','--page','safetest']; import agent; print(repr(agent.E('IG_USER_ID')), agent.E('PORT'))"
+        env = dict(__import__("os").environ, IG_USER_ID="MAIN_ACCOUNT", IG_ACCESS_TOKEN="MAIN_TOKEN", PORT="2115")
+        out = subprocess.run([sys.executable, "-c", code], cwd=agent.HERE, env=env, capture_output=True, text=True).stdout.split()
+        assert out == ["None", "2199"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

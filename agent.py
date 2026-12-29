@@ -25,7 +25,7 @@ def _request_with_timeout(self, method, url, **kw):
     return _orig_request(self, method, url, **kw)
 requests.Session.request = _request_with_timeout
 from dotenv import load_dotenv, dotenv_values
-from flask import Flask, request
+from flask import Flask, request, Response
 
 from render import render
 
@@ -2087,14 +2087,16 @@ def _status_rows():
     }
 
 # ---------------------------------------------------------------- analytics for every page
+def main_port():
+    return int((dotenv_values(HERE / ".env").get("PORT") or "2115")) if PAGE else int(E("PORT", "2115"))
+
 def all_pages():
-    """[(label, port)] for the main page and every 2nd page."""
-    main_port = int((dotenv_values(HERE / ".env").get("PORT") or "2115")) if PAGE else int(E("PORT", "2115"))
+    """[(label, name, port)] - name "" is the main page."""
     main_label = (dotenv_values(HERE / ".env").get("PAGE_LABEL") if PAGE else E("PAGE_LABEL")) or "@digrajsir.says"
-    out = [(main_label, main_port)]
+    out = [(main_label, "", main_port())]
     for name, port in (other_pages() if not PAGE else _pages_from_disk()).items():
         conf = dotenv_values(HERE / "pages" / name / "page.conf") if (HERE / "pages" / name / "page.conf").exists() else {}
-        out.append((conf.get("PAGE_LABEL") or "@" + name, port))
+        out.append((conf.get("PAGE_LABEL") or "@" + name, name, port))
     return out
 
 def _pages_from_disk():
@@ -2102,13 +2104,21 @@ def _pages_from_disk():
     try: return other_pages()
     finally: globals()["PAGE"] = saved
 
-def nav_html(active=""):
-    links = "".join(
-        f"<a href='http://localhost:{port}/' style='padding:8px 14px;border-radius:8px;text-decoration:none;color:#fff;"
-        f"background:{'#1d9bf0' if port == int(E('PORT', '2115')) and active != 'a' else '#333'}'>{escape(label)}</a> "
-        for label, port in all_pages())
-    return (f"<div style='margin-bottom:16px'>{links}<a href='/analytics' style='padding:8px 14px;border-radius:8px;"
-            f"text-decoration:none;color:#fff;background:{'#1d9bf0' if active == 'a' else '#333'}'>📊 Analytics</a></div>")
+def nav_html(active="cards"):
+    """Tabs on ONE address (localhost:2115): each channel's cards and its analytics, plus both together."""
+    base = f"http://localhost:{main_port()}"
+    def tab(href, label, on):
+        return (f"<a href='{href}' style='padding:9px 14px;border-radius:8px;text-decoration:none;color:#fff;"
+                f"display:inline-block;margin:0 4px 6px 0;background:{'#1d9bf0' if on else '#2a2a2a'}'>{label}</a>")
+    tabs = ""
+    for label, name, _ in all_pages():
+        pre = f"{base}/p/{name}" if name else base
+        mine = name == PAGE
+        tabs += (f"<span style='display:inline-block;margin-right:14px'>"
+                 + tab(pre + "/", "🖼 " + escape(label), mine and active == "cards")
+                 + tab(pre + "/analytics", "📊 Analytics", mine and active == "analytics") + "</span>")
+    tabs += tab(base + "/analytics?all=1", "📈 Both channels", active == "all")
+    return f"<div style='margin-bottom:18px;border-bottom:1px solid #333;padding-bottom:10px'>{tabs}</div>"
 
 _stats_cache = {"t": 0, "data": None}
 
@@ -2149,6 +2159,36 @@ def ig_stats():
     _stats_cache.update(t=time.time(), data=d)
     return d
 
+@app.route("/p/<name>/", defaults={"path": ""}, methods=["GET", "POST"])
+@app.route("/p/<name>/<path:path>", methods=["GET", "POST"])
+def page_proxy(name, path):
+    """The 2nd channel's screens, shown on the same address (localhost:2115/p/<name>/...)."""
+    port = other_pages().get(name) if not PAGE else None
+    if not port: return "This channel isn't set up.", 404
+    url = f"http://127.0.0.1:{port}/{path}"
+    try:
+        if request.method == "POST":
+            files = {k: (f.filename, f.stream, f.mimetype) for k, f in request.files.items()}
+            r = requests.post(url, params=request.args, data=list(request.form.items(multi=True)), files=files or None,
+                              allow_redirects=False, timeout=180, headers={"Referer": request.headers.get("Referer", "")})
+        else:
+            r = requests.get(url, params=request.args, allow_redirects=False, timeout=180)
+    except Exception as e:
+        return (f"<body style='background:#111;color:#eee;font-family:sans-serif;padding:24px'>{nav_html()}"
+                f"<p>⏳ This channel is starting up - refresh in a minute. ({escape(_hide(e)[:80])})</p></body>"), 503
+    pre = f"/p/{name}"
+    ctype = r.headers.get("Content-Type", "")
+    body = r.content
+    if "text/html" in ctype:
+        body = re.sub(r"""(\b(?:href|src|action)\s*=\s*['"]?)/(?!/)""", lambda m: m.group(1) + pre + "/",
+                      r.text).encode("utf-8")
+    headers = {"Content-Type": ctype}
+    loc = r.headers.get("Location")
+    if loc:
+        loc = re.sub(r"^https?://(127\.0\.0\.1|localhost):\d+", "", loc)
+        headers["Location"] = pre + loc if loc.startswith("/") else loc
+    return Response(body, status=r.status_code, headers=headers)
+
 @app.get("/stats.json")
 def stats_json():
     if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
@@ -2157,9 +2197,11 @@ def stats_json():
 @app.get("/analytics")
 def analytics():
     blocks = []
-    for label, port in all_pages():
+    both = request.args.get("all") == "1"
+    for label, name, port in all_pages():
+        if not both and name != PAGE: continue
         try:
-            d = (ig_stats() if port == int(E("PORT", "2115")) else
+            d = (ig_stats() if name == PAGE else
                  requests.get(f"http://127.0.0.1:{port}/stats.json", timeout=90).json())
         except Exception as e:
             d = {"label": label, "error": f"this page's agent isn't running ({_hide(e)[:60]})", "agent": {}}
@@ -2192,9 +2234,9 @@ def analytics():
 padding:12px 16px;min-width:130px}} .v{{font-size:24px;font-weight:bold}} .k{{color:#aaa;font-size:13px}}
 table{{border-collapse:collapse;margin-top:14px;width:100%}} td,th{{padding:6px 10px;border-bottom:1px solid #333;
 text-align:left;font-size:14px}} a{{color:#8ab4f8}} .msg{{padding:10px;border-radius:8px}}
-h3{{margin-top:30px}}</style></head><body>{nav_html('a')}<h2>📊 Analytics - both pages</h2>
+h3{{margin-top:30px}}</style></head><body>{nav_html('all' if both else 'analytics')}<h2>📊 Analytics - {'both channels' if both else escape(E('PAGE_LABEL') or ('@' + PAGE if PAGE else '@digrajsir.says'))}</h2>
 <p><small>Numbers from Instagram, refreshed every 15 minutes. Likes, comments, reach, saves and shares are for the
-last 12 posts of each page.</small></p>{''.join(blocks)}</body></html>"""
+last 12 posts.</small></p>{''.join(blocks)}</body></html>"""
 
 @app.get("/")
 def portal():

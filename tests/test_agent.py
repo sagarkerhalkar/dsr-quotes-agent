@@ -275,7 +275,30 @@ def test_portal_and_analytics_pages(monkeypatch):
         c = agent.app.test_client()
         html = c.get("/").get_data(as_text=True)
         assert "@digraj.sir.inspires" in html and "Analytics" in html
-        html = c.get("/analytics").get_data(as_text=True)
+        html = c.get("/analytics?all=1").get_data(as_text=True)
         assert "Instagram keys not added yet" in html and "120" in html and "300" in html
+        assert "Instagram keys not added yet" in c.get("/analytics").get_data(as_text=True)
+        assert "/p/inspires/analytics" in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+def test_second_channel_on_same_address(monkeypatch):
+    import shutil
+    d = _make_page()
+    (d / "page.conf").write_text("PAGE_LABEL=@digraj.sir.inspires\nPORT=2116\n", encoding="utf-8")
+    try:
+        monkeypatch.setattr(agent, "PAGE", "")
+        class R:
+            status_code = 200
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+            text = "<a href='/music'>m</a><img src='/img/ab12'><form method=post action=/act></form><a href='http://localhost:2115/'>x</a>"
+            content = text.encode()
+        seen = {}
+        def fake_get(url, **k): seen["url"] = url; return R()
+        monkeypatch.setattr(agent.requests, "get", fake_get)
+        html = agent.app.test_client().get("/p/inspires/").get_data(as_text=True)
+        assert seen["url"] == "http://127.0.0.1:2116/"
+        assert "href='/p/inspires/music'" in html and "src='/p/inspires/img/ab12'" in html
+        assert "action=/p/inspires/act" in html and "href='http://localhost:2115/'" in html
     finally:
         shutil.rmtree(d, ignore_errors=True)

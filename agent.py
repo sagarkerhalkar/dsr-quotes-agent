@@ -58,6 +58,11 @@ if PAGE:
     for _k in ("IG_USER_ID", "IG_ACCESS_TOKEN", "IG_MUSIC_TOKEN", "IG_API_HOST"):
         if _k in os.environ and _main.get(_k) and os.environ[_k] == _main.get(_k) and _k != "IG_API_HOST":
             os.environ.pop(_k)
+    os.environ["FLASK_SKIP_DOTENV"] = "1"
+    _OWN_IG = {k: v for k, v in os.environ.items() if k.startswith("IG_")}
+    _env_get = os.environ.get
+    def E(k, d=None):        # noqa: F811 - IG_ keys come only from this page's own files, whatever else happens
+        return _OWN_IG.get(k, d) if k.startswith("IG_") else _env_get(k, d)
     print(f"page '{PAGE}': own Instagram account {'SET' if E('IG_USER_ID') else 'not set yet'}, "
           f"music key {'SET' if E('IG_MUSIC_TOKEN') else 'not set'}", flush=True)
 OUT = DATA / "out"; OUT.mkdir(exist_ok=True)
@@ -3246,4 +3251,4 @@ if __name__ == "__main__":
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
     print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)
-    app.run(host=host, port=port)
+    app.run(host=host, port=port, load_dotenv=False)   # Flask must NOT re-load the main .env (2nd page safety)

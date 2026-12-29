@@ -346,3 +346,21 @@ def test_stats_refresh_saves_numbers(monkeypatch):
     assert d["account"]["followers_count"] == 5000 and d["media"][0]["reach"] == 200 and d["media"][0]["views"] == 900
     html = agent.app.test_client().get("/analytics").get_data(as_text=True)
     assert "5,000" in html and "900" in html and "3.0%" in html
+
+def test_second_page_keys_survive_flask_dotenv(tmp_path):
+    """Flask's app.run() used to re-load the main .env and give the 2nd page the main account's keys."""
+    import subprocess, sys, shutil
+    d = agent.HERE / "pages" / "safetest2"; d.mkdir(parents=True, exist_ok=True)
+    (d / "page.conf").write_text("PORT=2198\n", encoding="utf-8")
+    main_env = agent.HERE / ".env"; had = main_env.exists()
+    if not had: main_env.write_text("IG_USER_ID=MAIN_ACCOUNT\nIG_MUSIC_TOKEN=MAIN_MUSIC\n", encoding="utf-8")
+    try:
+        code = ("import sys; sys.argv=['agent.py','--page','safetest2']; import agent, os; "
+                "os.environ['IG_USER_ID']='MAIN_ACCOUNT'; os.environ['IG_MUSIC_TOKEN']='MAIN_MUSIC'; "
+                "print(repr(agent.E('IG_USER_ID')), repr(agent.E('IG_MUSIC_TOKEN')), agent.music_on())")
+        out = subprocess.run([sys.executable, "-c", code], cwd=agent.HERE, capture_output=True, text=True).stdout.strip().splitlines()[-1]
+        assert out == "None None False"
+        assert "load_dotenv=False" in (agent.HERE / "agent.py").read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        if not had: main_env.unlink()

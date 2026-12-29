@@ -2391,6 +2391,12 @@ def keys_page():
     if request.method == "POST":
         if request.form.get("t") != PORTAL_TOKEN: return "expired page, go back and refresh", 403
         new = {k: request.form.get(k, "").strip() for k, _ in KEY_NAMES if request.form.get(k, "").strip()}
+        if PAGE and request.form.get("share_main") == "1":      # one Facebook-login key can serve both pages
+            mk = dotenv_values(HERE / ".env").get("IG_MUSIC_TOKEN")
+            if mk:
+                new.setdefault("IG_ACCESS_TOKEN", mk); new.setdefault("IG_MUSIC_TOKEN", mk)
+            if not (new.get("IG_USER_ID") or E("IG_USER_ID")):
+                new = {}; msg = "⚠️ Put this page's Instagram account ID first."
         if new.get("IG_USER_ID") and not new["IG_USER_ID"].isdigit():
             msg = "⚠️ The account ID must be only numbers."
         elif new:
@@ -2423,7 +2429,9 @@ color:#eee;padding:24px;max-width:900px;margin:auto}} button{{background:#1d9bf0
 padding:10px 16px;cursor:pointer}} .msg{{background:#1f3b26;padding:10px;border-radius:8px}}</style></head><body>
 {nav_html('keys')}<h2>🔑 Instagram keys for {escape(label)}</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
 <p>Paste the values here (they stay on this computer, in this channel's own .env file, and are never shown again).</p>
-<form method=post action=/keys><input type=hidden name=t value={PORTAL_TOKEN}>{rows}<button>💾 Save keys</button></form>
+<form method=post action=/keys><input type=hidden name=t value={PORTAL_TOKEN}>{rows}
+{"<p><label><input type=checkbox name=share_main value=1 checked> Use the same Facebook key as @digrajsir.says "
+ "(easiest - one key works for both pages)</label></p>" if PAGE else ""}<button>💾 Save keys</button></form>
 </body></html>"""
 
 @app.post("/stats_refresh")

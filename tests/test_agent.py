@@ -259,3 +259,23 @@ def test_few_songs_get_topped_up(monkeypatch):
     monkeypatch.setattr(agent, "extra_songs", lambda: [{"audio_id": str(900 + i), "title": f"Calm {i}",
                                                        "display_artist": "X", "download_url": ""} for i in range(10)])
     assert len(agent.all_my_songs()) == 12
+
+def test_portal_and_analytics_pages(monkeypatch):
+    import shutil
+    d = _make_page()
+    (d / "page.conf").write_text("PAGE_LABEL=@digraj.sir.inspires\nPORT=2116\n", encoding="utf-8")
+    try:
+        monkeypatch.setattr(agent, "PAGE", "")
+        monkeypatch.delenv("IG_USER_ID", raising=False)
+        class R:
+            def json(self): return {"label": "@digraj.sir.inspires", "account": {"username": "digraj.sir.inspires",
+                     "followers_count": 120, "media_count": 3}, "agent": {"waiting": 4},
+                     "media": [{"id": "1", "like_count": 10, "comments_count": 2, "reach": 300, "timestamp": "2026-12-28T10:00"}]}
+        monkeypatch.setattr(agent.requests, "get", lambda *a, **k: R())
+        c = agent.app.test_client()
+        html = c.get("/").get_data(as_text=True)
+        assert "@digraj.sir.inspires" in html and "Analytics" in html
+        html = c.get("/analytics").get_data(as_text=True)
+        assert "Instagram keys not added yet" in html and "120" in html and "300" in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

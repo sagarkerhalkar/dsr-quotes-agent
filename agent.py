@@ -1929,7 +1929,7 @@ def other_pages():
         v = {}
         for f in ("page.conf", ".env"):
             if (d / f).exists(): v.update({k: x for k, x in dotenv_values(d / f).items() if x})
-        if v.get("IG_USER_ID"): out[d.name] = int(v.get("PORT") or 2116)
+        if (d / "page.conf").exists() or v.get("IG_USER_ID"): out[d.name] = int(v.get("PORT") or 2116)
     return out
 
 def _page_of_card(qid=None, msg_id=None):
@@ -2086,6 +2086,116 @@ def _status_rows():
                 f"AI {ok('GEMINI_API_KEY')} · YouTube {ok('YOUTUBE_API_KEY')} · Music {ok('IG_MUSIC_TOKEN')}",
     }
 
+# ---------------------------------------------------------------- analytics for every page
+def all_pages():
+    """[(label, port)] for the main page and every 2nd page."""
+    main_port = int((dotenv_values(HERE / ".env").get("PORT") or "2115")) if PAGE else int(E("PORT", "2115"))
+    main_label = (dotenv_values(HERE / ".env").get("PAGE_LABEL") if PAGE else E("PAGE_LABEL")) or "@digrajsir.says"
+    out = [(main_label, main_port)]
+    for name, port in (other_pages() if not PAGE else _pages_from_disk()).items():
+        conf = dotenv_values(HERE / "pages" / name / "page.conf") if (HERE / "pages" / name / "page.conf").exists() else {}
+        out.append((conf.get("PAGE_LABEL") or "@" + name, port))
+    return out
+
+def _pages_from_disk():
+    saved = globals()["PAGE"]; globals()["PAGE"] = ""
+    try: return other_pages()
+    finally: globals()["PAGE"] = saved
+
+def nav_html(active=""):
+    links = "".join(
+        f"<a href='http://localhost:{port}/' style='padding:8px 14px;border-radius:8px;text-decoration:none;color:#fff;"
+        f"background:{'#1d9bf0' if port == int(E('PORT', '2115')) and active != 'a' else '#333'}'>{escape(label)}</a> "
+        for label, port in all_pages())
+    return (f"<div style='margin-bottom:16px'>{links}<a href='/analytics' style='padding:8px 14px;border-radius:8px;"
+            f"text-decoration:none;color:#fff;background:{'#1d9bf0' if active == 'a' else '#333'}'>📊 Analytics</a></div>")
+
+_stats_cache = {"t": 0, "data": None}
+
+def ig_stats():
+    """Followers + the last 12 posts with likes, comments, reach, saves, shares (cached 15 min)."""
+    if _stats_cache["data"] and time.time() - _stats_cache["t"] < 900: return _stats_cache["data"]
+    q = load(QUEUE_FILE, {})
+    d = {"label": E("PAGE_LABEL") or ("@" + PAGE if PAGE else "@digrajsir.says"),
+         "agent": {"posted": sum(1 for x in q.values() if x.get("status") == "posted"),
+                   "waiting": sum(1 for x in q.values() if x.get("status") == "pending"),
+                   "approved": sum(1 for x in q.values() if x.get("status") == "scheduled"),
+                   "next": (plan() or [("", "-")])[0][1]}}
+    uid, tok = E("IG_USER_ID"), E("IG_ACCESS_TOKEN")
+    if not (uid and tok):
+        d["error"] = "Instagram keys not added yet"; return d
+    G = f"https://{E('IG_API_HOST', 'graph.facebook.com')}/v21.0"
+    try:
+        acc = requests.get(f"{G}/{uid}", params={"fields": "username,followers_count,media_count", "access_token": tok},
+                           timeout=20).json()
+        if "error" in acc: raise RuntimeError(acc["error"].get("message", acc))
+        d["account"] = acc
+        media = requests.get(f"{G}/{uid}/media", params={
+            "fields": "id,caption,media_type,timestamp,like_count,comments_count,permalink,thumbnail_url,media_url",
+            "limit": 12, "access_token": tok}, timeout=25).json().get("data", [])
+        for m in media:
+            for metrics in ("reach,saved,shares,views", "reach,saved,shares", "reach"):
+                r = requests.get(f"{G}/{m['id']}/insights", params={"metric": metrics, "access_token": tok},
+                                 timeout=20).json()
+                if "error" not in r:
+                    for it in r.get("data", []):
+                        m[it["name"]] = (it.get("values") or [{}])[0].get("value", it.get("total_value", {}).get("value"))
+                    break
+            else:
+                d["insights_note"] = "Reach/saves need the 'instagram_manage_insights' permission on the token."
+        d["media"] = media
+    except Exception as e:
+        d["error"] = _hide(e)[:200]
+    _stats_cache.update(t=time.time(), data=d)
+    return d
+
+@app.get("/stats.json")
+def stats_json():
+    if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
+    return ig_stats()
+
+@app.get("/analytics")
+def analytics():
+    blocks = []
+    for label, port in all_pages():
+        try:
+            d = (ig_stats() if port == int(E("PORT", "2115")) else
+                 requests.get(f"http://127.0.0.1:{port}/stats.json", timeout=90).json())
+        except Exception as e:
+            d = {"label": label, "error": f"this page's agent isn't running ({_hide(e)[:60]})", "agent": {}}
+        a, acc, media = d.get("agent", {}), d.get("account", {}), d.get("media", [])
+        tot = lambda k: sum(int(m.get(k) or 0) for m in media)
+        n = max(1, len(media))
+        tiles = [("Followers", acc.get("followers_count", "-")), ("Posts on Instagram", acc.get("media_count", "-")),
+                 ("Likes (last 12)", tot("like_count")), ("Comments (last 12)", tot("comments_count")),
+                 ("Reach (last 12)", tot("reach") or "-"), ("Saves (last 12)", tot("saved") or "-"),
+                 ("Shares (last 12)", tot("shares") or "-"), ("Avg likes / post", round(tot("like_count") / n, 1)),
+                 ("Waiting for you", a.get("waiting", "-")), ("Approved & scheduled", a.get("approved", "-")),
+                 ("Next post", a.get("next", "-"))]
+        tiles_html = "".join(f"<div class=tile><div class=v>{escape(str(v))}</div><div class=k>{k}</div></div>" for k, v in tiles)
+        rows = "".join(
+            f"<tr><td><a href='{escape(m.get('permalink', '#'))}' target=_blank>"
+            f"<img src='{escape(m.get('thumbnail_url') or m.get('media_url') or '')}' width=60></a></td>"
+            f"<td>{escape((m.get('timestamp') or '')[:10])}</td><td>{escape(m.get('media_type', '').title())}</td>"
+            f"<td style='max-width:340px'>{escape((m.get('caption') or '')[:90])}</td>"
+            f"<td>❤️ {m.get('like_count', 0)}</td><td>💬 {m.get('comments_count', 0)}</td><td>👀 {m.get('reach', '-')}</td>"
+            f"<td>🔖 {m.get('saved', '-')}</td><td>↗️ {m.get('shares', '-')}</td></tr>" for m in media)
+        err = f"<p class=msg style='background:#4a2a1a'>⚠️ {escape(d['error'])}</p>" if d.get("error") else ""
+        note = f"<p><small>{escape(d['insights_note'])}</small></p>" if d.get("insights_note") else ""
+        blocks.append(f"<h3>{escape(d.get('label') or label)}" + (f" · @{escape(acc.get('username', ''))}" if acc else "") +
+                      f"</h3>{err}<div class=tiles>{tiles_html}</div>{note}" +
+                      (f"<table><tr><th></th><th>Date</th><th>Type</th><th>Caption</th><th>Likes</th><th>Comments</th>"
+                       f"<th>Reach</th><th>Saves</th><th>Shares</th></tr>{rows}</table>" if rows else ""))
+    return f"""<html><head><meta charset=utf-8><title>Analytics</title><meta http-equiv=refresh content=900>
+<style>body{{font-family:sans-serif;background:#111;color:#eee;padding:24px;max-width:1200px;margin:auto}}
+.tiles{{display:flex;flex-wrap:wrap;gap:10px}} .tile{{background:#1c1c1c;border:1px solid #333;border-radius:10px;
+padding:12px 16px;min-width:130px}} .v{{font-size:24px;font-weight:bold}} .k{{color:#aaa;font-size:13px}}
+table{{border-collapse:collapse;margin-top:14px;width:100%}} td,th{{padding:6px 10px;border-bottom:1px solid #333;
+text-align:left;font-size:14px}} a{{color:#8ab4f8}} .msg{{padding:10px;border-radius:8px}}
+h3{{margin-top:30px}}</style></head><body>{nav_html('a')}<h2>📊 Analytics - both pages</h2>
+<p><small>Numbers from Instagram, refreshed every 15 minutes. Likes, comments, reach, saves and shares are for the
+last 12 posts of each page.</small></p>{''.join(blocks)}</body></html>"""
+
 @app.get("/")
 def portal():
     q = load(QUEUE_FILE, {})
@@ -2125,7 +2235,7 @@ background:#1c1c1c;border:1px solid #333;border-radius:12px;padding:10px;margin:
 button{{color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer;font-size:14px}}
 input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}
 .msg{{background:#1f3b26;padding:10px;border-radius:8px}} h3{{margin-top:28px}}</style></head><body>
-<h2>DSR Quotes Agent{(' - ' + escape(E('PAGE_LABEL', '@' + PAGE))) if PAGE else ''}</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
+{nav_html()}<h2>DSR Quotes Agent{(' - ' + escape(E('PAGE_LABEL', '@' + PAGE))) if PAGE else ''}</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
 <table>{rows}</table>
 {(f"<p class=msg>⏳ Making samples… {escape(PROGRESS['step'])} (cards appear one by one, page refreshes every 10 s)</p>") if PROGRESS["busy"] else ""}
 <h3>Waiting for approval ({len(pending)})</h3>
@@ -2534,6 +2644,8 @@ def poster():
     while True:
         try:
             now = dt.datetime.now(IST); today = now.date()
+            if not (E("IG_USER_ID") and E("IG_ACCESS_TOKEN")):      # page's Instagram keys not added yet
+                time.sleep(60); continue
             due = [t for t in slot_times(today) if t <= now]
             gap = int(E("POST_GAP_MIN", "15")) * 60
             if len(due) > posted_on(today) and now.hour < 23 and time.time() - last_post >= min(gap, 600):

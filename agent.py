@@ -2434,6 +2434,20 @@ padding:10px 16px;cursor:pointer}} .msg{{background:#1f3b26;padding:10px;border-
  "(easiest - one key works for both pages)</label></p>" if PAGE else ""}<button>💾 Save keys</button></form>
 </body></html>"""
 
+@app.get("/reeltest")
+def reeltest_page():
+    """Runs every step of a music Reel for THIS channel without publishing anything (this computer only)."""
+    if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
+    lines = []
+    if not music_on(): return Response("No music key for this channel.", mimetype="text/plain")
+    p = OUT / "_reeltest.jpg"; render("Music test - this is not posted.", p)
+    try:
+        post_reel(p, "test", "Music test", publish_it=False, step=lambda m: lines.append(m))
+        lines.append("ALL STEPS OK - nothing was posted.")
+    except Exception as e:
+        lines.append("FAILED: " + _hide(e))
+    return Response("\n".join(lines), mimetype="text/plain")
+
 @app.post("/stats_refresh")
 def stats_refresh():
     threading.Thread(target=refresh_stats, daemon=True).start()

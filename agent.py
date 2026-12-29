@@ -24,7 +24,7 @@ def _request_with_timeout(self, method, url, **kw):
     kw.setdefault("timeout", 30)
     return _orig_request(self, method, url, **kw)
 requests.Session.request = _request_with_timeout
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 from flask import Flask, request
 
 from render import render
@@ -42,7 +42,8 @@ PAGE = PAGE or E("DSR_PAGE", "")
 DATA = HERE / "pages" / PAGE if PAGE else HERE
 if PAGE:
     DATA.mkdir(parents=True, exist_ok=True)
-    load_dotenv(DATA / ".env", override=True)
+    for _k, _v in dotenv_values(DATA / ".env").items():
+        if _v not in (None, ""): os.environ[_k] = _v
 OUT = DATA / "out"; OUT.mkdir(exist_ok=True)
 QUEUE_FILE = DATA / "queue.json"
 SEEN_FILE = DATA / "seen_videos.json"
@@ -54,6 +55,9 @@ def CHAT_IDS():
     ids = [x.strip() for x in str(E("TELEGRAM_CHAT_ID", "")).split(",") if x.strip()]
     try: extra = load(SETTINGS_FILE, {}).get("extra_chats", [])
     except Exception: extra = []
+    if PAGE:     # a 2nd page uses the same people as the main page
+        try: extra = extra + json.loads((HERE / "settings.json").read_text(encoding="utf-8")).get("extra_chats", [])
+        except Exception: pass
     return ids + [str(x) for x in extra if str(x) not in ids]
 
 def ADMIN_CHAT():
@@ -70,6 +74,17 @@ def save(p, v):
 
 lock = threading.RLock()  # re-entrant: safe when a locked step calls another locked step
 
+def make_image(text, path):
+    """DESIGNS=mix (in a page's .env): rotate the tweet card with BOLD / SOFT / EDITORIAL designs."""
+    if E("DESIGNS", "tweet") != "mix":
+        render(text, path); return "tweet"
+    import designs
+    st = load(SETTINGS_FILE, {}); n = int(st.get("design_n", 0)); st["design_n"] = n + 1; save(SETTINGS_FILE, st)
+    style, colour = designs.pick(text, n)
+    if style == "tweet": render(text, path)
+    else: designs.render_design(style, text, path, colour, E("SIGNOFF", ""))
+    return f"{style} {colour}"
+
 def add_to_queue(text, source):
     text = clean_line(text)
     if not looks_clean(text):
@@ -77,11 +92,11 @@ def add_to_queue(text, source):
         return None
     qid = uuid.uuid4().hex[:8]
     path = OUT / f"{qid}.jpg"
-    render(text, path)
+    look = make_image(text, path)
     with lock:
         q = load(QUEUE_FILE, {})
         q[qid] = {"text": text, "source": source, "image": str(path), "status": "pending",
-                  "made_at": dt.datetime.now(IST).isoformat()}
+                  "made_at": dt.datetime.now(IST).isoformat(), "look": look}
         save(QUEUE_FILE, q)
     attach_caption(qid, text)
     attach_music(qid, text)
@@ -330,6 +345,19 @@ Do NOT repeat or closely copy any of these recent lines:
 
 Return ONLY a JSON list of {n} strings."""
 
+# A page can have its own writer: pages/<name>/voice.txt (rules) and caption.txt (caption prompt)
+if (DATA / "voice.txt").exists() and PAGE:
+    VOICE = (DATA / "voice.txt").read_text(encoding="utf-8")
+    ORIGINAL_PROMPT = """{voice}
+TASK: Write {n} NEW, ORIGINAL quotes following every rule above. Spread them across at least 3 pillars and
+4 formats, never the same format twice in a row. Before finalising, drop any line that sounds like something
+already viral online and write it fresh.
+Do NOT repeat or closely copy any of these recent lines:
+{avoid}
+
+Return ONLY a JSON list of {n} strings. Each string is ONLY the quote text, with \\n for its line breaks -
+no pillar/format labels, no caption, no sign-off, no quotation marks around it."""
+
 # ---------------------------------------------------------------- learning from your choices
 # ✅ posted = liked (write more like these); ❌ rejected / 🔄 changed = disliked (never again, nothing similar)
 TASTE_FILE = DATA / "taste.json"
@@ -397,7 +425,7 @@ def copies_example(line):
     n = _norm(line)
     return any(difflib.SequenceMatcher(None, n, _norm(x)).ratio() > 0.6 for x in style_examples()[0] + APPROVED_EXAMPLES)
 
-APPROVED_EXAMPLES = [l.strip()[3:-1].replace("\\n", "\n") for l in VOICE.split("APPROVED BY THE FOUNDER'S TEAM")[1]
+APPROVED_EXAMPLES = [] if "APPROVED BY THE FOUNDER'S TEAM" not in VOICE else [l.strip()[3:-1].replace("\\n", "\n") for l in VOICE.split("APPROVED BY THE FOUNDER'S TEAM")[1]
                      .split('WHAT "GOOD"')[0].splitlines() if l.strip().startswith('- "')]
 
 def style_note():
@@ -699,6 +727,7 @@ def wa_user_replied():
 def tg_text(msg):
     if not E("TELEGRAM_BOT_TOKEN"): return False, "no TELEGRAM_BOT_TOKEN"
     try:
+        if PAGE and not msg.startswith("["): msg = f"[{E('PAGE_LABEL', '@' + PAGE)}] " + msg
         ok = []
         for chat in CHAT_IDS():
             r = requests.post(f"{TG}/sendMessage", data={"chat_id": chat, "text": msg}).json()
@@ -754,6 +783,9 @@ Quote: "A bad result is information, not a verdict."
 Caption: A low score can feel like the end of the world, but it is really a message. It tells you which chapters need more time, which mistakes keep repeating and where your preparation was weak. Read that message calmly, without blaming yourself. Fix one gap at a time, and then try again. The students who grow the most are not the ones who never fail, but the ones who learn something every time they do.
 {caption_taste}
 Return ONLY the caption text."""
+
+if PAGE and (DATA / "caption.txt").exists():
+    CAPTION_PROMPT = (DATA / "caption.txt").read_text(encoding="utf-8")
 
 def caption_taste():
     _, _, t = taste()
@@ -1743,6 +1775,211 @@ def card_for_reply(msg):
     return m.group(1) if m and m.group(1) in q else None
 
 # ---------------------------------------------------------------- Telegram listener (long polling)
+def handle_update(u):
+    """One Telegram message or button tap (also used for updates the main agent forwards to a 2nd page)."""
+    if "callback_query" in u and PAGE and u["callback_query"].get("data", "").endswith("@" + PAGE):
+        u["callback_query"]["data"] = u["callback_query"]["data"][:-len(PAGE) - 1]
+    if "callback_query" in u:
+        cq = u["callback_query"]
+        if str(cq["message"]["chat"]["id"]) not in CHAT_IDS(): return
+        requests.post(f"{TG}/answerCallbackQuery", data={"callback_query_id": cq["id"]})
+        if cq["data"].startswith("join:"):
+            add_chat(cq["data"][5:], str(cq["message"]["chat"]["id"]))
+        elif cq["data"] == "all:ok":
+            threading.Thread(target=approve_all).start()
+        elif cq["data"] == "all:show":
+            threading.Thread(target=resend_pending_to_telegram).start()
+        elif cq["data"].startswith("sf:"):
+            star_song(cq["data"][3:])
+        else:
+            handle_decision(cq["data"], "Telegram")
+    msg = u.get("message", {})
+    if msg and str(msg.get("chat", {}).get("id")) not in CHAT_IDS():
+        ask_to_join(msg); return
+    if not msg: return
+    t = msg.get("text", "") or msg.get("caption", "")
+    if t and not t.startswith("/") and _has(" " + t.lower() + " ", *WHY_WORDS):
+        threading.Thread(target=lambda: tg_text(why_no_post())).start(); return
+    if t and not t.startswith("/") and is_style_msg(t):
+        threading.Thread(target=style_reply, args=(msg, t)).start(); return
+    if msg.get("photo"):
+        tg_text("📷 Photo mili. Agar is style ke quotes chahiye to photo ke saath caption likho: is tarah ke dalo")
+        return
+    f = msg.get("audio") or msg.get("voice") or (msg.get("document") if str(
+        (msg.get("document") or {}).get("mime_type", "")).startswith(("audio", "video")) or str(
+        (msg.get("document") or {}).get("file_name", "")).lower().endswith(AUDIO_EXT) else None)
+    if f:
+        threading.Thread(target=receive_song, args=(f,)).start(); return
+    if t and "instagram.com" in t and ("/audio/" in t or "/reel" in t):
+        tg_text("Instagram links mujhe khulte nahi 🙏 (Instagram apps ko audio nahi deta).\n"
+                "Song ka NAAM bhejo (jaise: song Interstellar) ya audio FILE bhejo 📎 - main use add kar dunga.")
+        return
+    if t and not t.startswith("/") and not msg.get("reply_to_message") and _has(
+            " " + t.lower() + " ", "songs dikhao", "gaane dikhao", "gane dikhao", "mere songs", "my songs",
+            "song list", "songs list", "kitne song", "kitne gaane"):
+        pool = all_my_songs()
+        tg_text(f"🎵 Aapke {len(pool)} songs (sab baari-baari use honge):\n" +
+                "\n".join(f"{i}. {x['title']} - {x['display_artist']}" for i, x in enumerate(pool, 1))
+                if pool else "Abhi koi song nahi. Song file bhejo 📎 ya likho: song piano")
+        return
+    if t and not t.startswith("/") and not msg.get("reply_to_message") and is_approve_all(t):
+        threading.Thread(target=approve_all).start(); return
+    if t and not t.startswith("/"):
+        act, n = understand(t)
+        if msg.get("reply_to_message"):
+            k = card_for_reply(msg)
+            if k and _has(" " + t.lower() + " ", *CAPTION_WORDS):   # only the caption changes
+                threading.Thread(target=caption_reply, args=(k, t)).start(); return
+            if k and act in ("cp", "mu", "now", "no", "re", "ok"):
+                threading.Thread(target=handle_decision, args=(f"{act}:{k}", "Telegram")).start()
+                return
+            if not act:   # you replied with your own words -> corrected new card
+                threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
+                return
+        if act in ("date", "range", "time"):
+            threading.Thread(target=do_setting, args=(act, n)).start(); return
+        if act in ("today", "tomorrow", "perday", "more", "schedule", "status", "clear", "help"):
+            if act in ("today", "tomorrow", "perday", "more") and n is None:
+                tg_text("Kitni? Number ke saath likho, jaise: aaj 4 post"); return
+            threading.Thread(target=do_setting, args=(act, n)).start(); return
+        if act in ("cp", "mu", "now", "no", "re", "ok"):
+            tg_text("Kis card ke liye? Us card pe ↩️ REPLY karke likho (card pe swipe karo)."); return
+    if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
+    elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
+    elif t.startswith("/run"): threading.Thread(target=daily_run).start()
+    elif t.startswith("/limit"):
+        parts = t.split()
+        if len(parts) == 2 and parts[1].isdigit() and 1 <= int(parts[1]) <= 25:
+            st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(parts[1]); save(SETTINGS_FILE, st)
+            tg_text(f"👍 Now up to {parts[1]} posts per day.")
+        else:
+            tg_text(f"Current limit: {post_limit()} posts per day. Change it like: /limit 5")
+    elif t.startswith("/song "):
+        threading.Thread(target=tg_song_search, args=(t[6:].strip(),)).start()
+    elif t.startswith("/mysongs"):
+        fav, _, _ = music_prefs()
+        tg_text("⭐ Your songs:\n" + "\n".join(f"• {v.get('title','?')} - {v.get('artist','')}" for v in fav.values())
+                if fav else "No ⭐ songs yet. Search with: /song Interstellar")
+    elif t.startswith("/today"):
+        parts = t.split()
+        if len(parts) == 2 and parts[1].isdigit() and 0 <= int(parts[1]) <= 25:
+            set_today(int(parts[1])); tg_text(f"👍 Today: {parts[1]} post(s). Tomorrow goes back to {post_limit()}.")
+        else:
+            tg_text(f"Today: {posts_for(dt.datetime.now(IST).date())} post(s). Change it like: /today 4")
+    elif t.startswith("/more"):
+        parts = t.split(); n = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 20
+        tg_text(f"Making {max(1, min(100, n))} new cards…"); threading.Thread(target=daily_run, args=(n,)).start()
+    elif t.startswith("/schedule"):
+        pl = plan()
+        tg_text("📅 Schedule:\n" + "\n".join(f"• {w}: {load(QUEUE_FILE, {})[k]['text'][:60]}" for k, w in pl[:25])
+                if pl else "Nothing approved yet. Tap ✅ Approve on cards.")
+    elif t.strip() == "/clear":
+        tg_text(f"🗑 Deleted {clear_cards()} waiting card(s). Old messages above won't work anymore.")
+    elif t.startswith("/cards"):
+        n = resend_pending_to_telegram()
+        tg_text(f"📬 Sent {n} waiting card(s)." if n else "No cards waiting. Send /run to make some.")
+    elif t.startswith("/status"):
+        q = load(QUEUE_FILE, {}); today = dt.datetime.now(IST).date().isoformat()
+        tg_text(f"📊 Posted today: {sum(1 for x in q.values() if x.get('posted_on') == today)} of {post_limit()}\n"
+                f"Waiting for you: {sum(1 for x in q.values() if x.get('status') == 'pending')}")
+    elif t.startswith("/change ") and has_ai(): add_to_queue(change_line(t[8:].strip()), "Changed by you")
+    elif t and not t.startswith("/"):  # any normal message = an idea
+        threading.Thread(target=from_hinglish, args=(t.strip(), "Telegram")).start()
+    elif t.startswith("/start") or t.startswith("/help"):
+        tg_text(HELP_TEXT)
+    elif False:
+        tg_text("✍️ Just type any idea in Hinglish (mistakes are fine) – I fix it and send English + Hindi cards\n"
+                "↩️ Reply to any preview with your words – I make a corrected new card\n"
+                "/quote <idea> – same as typing an idea\n"
+                "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
+                "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n/cards – send me all waiting cards again\n"
+                "sab approve kar do – approve ALL waiting cards\n100 quote banao – make 100 cards\n/clear – delete all waiting cards\n/today 4 – posts for today only\n/more 20 – make 20 new cards\n/schedule – what posts when\n"
+                "/song Interstellar – find a song and ⭐ it\n/mysongs – your ⭐ songs\n"
+                "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
+
+# ---- one Telegram bot for every page: the main agent listens and passes 2nd-page messages on
+PAGE_WORDS = ("page 2", "page2", "2nd page", "second page", "dusra page", "doosra page", "dusre page", "doosre page")
+
+def other_pages():
+    """{name: port} for each 2nd page that has keys (pages/<name>/.env with IG_USER_ID)."""
+    out = {}
+    for d in sorted((HERE / "pages").glob("*")) if (HERE / "pages").exists() else []:
+        if not (d / ".env").exists(): continue
+        v = dotenv_values(d / ".env")
+        if v.get("IG_USER_ID"): out[d.name] = int(v.get("PORT") or 2116)
+    return out
+
+def _page_of_card(qid=None, msg_id=None):
+    for name in other_pages():
+        try: q = json.loads((HERE / "pages" / name / "queue.json").read_text(encoding="utf-8"))
+        except Exception: continue
+        if qid and qid in q: return name
+        if msg_id and any(msg_id in (v.get("tg_msgs") or []) or v.get("tg_msg") == msg_id for v in q.values()):
+            return name
+    return None
+
+def route_to_page(u):
+    """Main agent only: which 2nd page (if any) this Telegram update is for."""
+    if PAGE or not other_pages(): return None
+    if "callback_query" in u:
+        d = u["callback_query"].get("data", "")
+        if "@" in d: return d.rsplit("@", 1)[1] if d.rsplit("@", 1)[1] in other_pages() else None
+        if ":" in d and not d.startswith(("join:", "sf:", "all:")): return _page_of_card(qid=d.split(":", 1)[1])
+        return None
+    msg = u.get("message") or {}
+    rep_id = (msg.get("reply_to_message") or {}).get("message_id")
+    if rep_id:
+        hit = _page_of_card(msg_id=rep_id)
+        if hit: return hit
+    t = (msg.get("text") or msg.get("caption") or "").strip()
+    low = t.lower()
+    for name in other_pages():
+        for w in (name, "@" + name, "digraj.sir." + name) + PAGE_WORDS:
+            if low.startswith(w + " ") or low.startswith(w + ":") or low.startswith(w + ",") or low == w:
+                rest = t[len(w):].lstrip(" :,") or "/help"
+                if "text" in msg: msg["text"] = rest
+                else: msg["caption"] = rest
+                return name
+    return None
+
+def _fwd_key():
+    import hashlib
+    return hashlib.sha256(("dsr-fwd:" + str(E("TELEGRAM_BOT_TOKEN", ""))).encode()).hexdigest()
+
+def forward_to_page(name, u):
+    port = other_pages().get(name)
+    try:
+        r = requests.post(f"http://127.0.0.1:{port}/tg_update", json={"key": _fwd_key(), "update": u}, timeout=20)
+        if r.status_code != 200: raise RuntimeError(r.text[:100])
+    except Exception as e:
+        tg_text(f"⚠️ The 2nd page ({name}) isn't running right now, so I couldn't pass this on. It restarts by itself "
+                f"in a minute - please try again. ({_hide(e)[:80]})")
+
+def run_pages():
+    """Main agent only: start every 2nd page in the background and restart it if it stops."""
+    import subprocess
+    procs = {}
+    while True:
+        for name in other_pages():
+            p = procs.get(name)
+            if p is None or p.poll() is not None:
+                log = open(HERE / "pages" / name / "agent.log", "a", encoding="utf-8")
+                log.write(f"---- start {dt.datetime.now(IST):%d-%m-%Y %H:%M:%S} ----\n"); log.flush()
+                env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+                for k in [k for k in env if k.startswith(("IG_", "CARD_", "PAGE_", "POST_TIME", "DESIGNS", "SIGNOFF"))]:
+                    env.pop(k)          # the page reads its own values from its .env
+                procs[name] = subprocess.Popen([sys.executable, "-u", str(HERE / "agent.py"), "--page", name],
+                                               cwd=str(HERE), stdout=log, stderr=subprocess.STDOUT, env=env)
+                print(f"started page '{name}'", flush=True)
+        time.sleep(60)
+
+def port_busy(port):
+    import socket
+    s_ = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try: s_.bind(("127.0.0.1", port)); return False
+    except OSError: return True
+    finally: s_.close()
+
 def telegram_loop():
     offset = 0
     while True:
@@ -1753,123 +1990,12 @@ def telegram_loop():
             for u in ups.get("result", []):
                 print("telegram: received", "button" if "callback_query" in u else "message", flush=True)
                 offset = u["update_id"] + 1
-                if "callback_query" in u:
-                    cq = u["callback_query"]
-                    if str(cq["message"]["chat"]["id"]) not in CHAT_IDS(): continue
-                    requests.post(f"{TG}/answerCallbackQuery", data={"callback_query_id": cq["id"]})
-                    if cq["data"].startswith("join:"):
-                        add_chat(cq["data"][5:], str(cq["message"]["chat"]["id"]))
-                    elif cq["data"] == "all:ok":
-                        threading.Thread(target=approve_all).start()
-                    elif cq["data"] == "all:show":
-                        threading.Thread(target=resend_pending_to_telegram).start()
-                    elif cq["data"].startswith("sf:"):
-                        star_song(cq["data"][3:])
-                    else:
-                        handle_decision(cq["data"], "Telegram")
-                msg = u.get("message", {})
-                if msg and str(msg.get("chat", {}).get("id")) not in CHAT_IDS():
-                    ask_to_join(msg); continue
-                if not msg: continue
-                t = msg.get("text", "") or msg.get("caption", "")
-                if t and not t.startswith("/") and _has(" " + t.lower() + " ", *WHY_WORDS):
-                    threading.Thread(target=lambda: tg_text(why_no_post())).start(); continue
-                if t and not t.startswith("/") and is_style_msg(t):
-                    threading.Thread(target=style_reply, args=(msg, t)).start(); continue
-                if msg.get("photo"):
-                    tg_text("📷 Photo mili. Agar is style ke quotes chahiye to photo ke saath caption likho: is tarah ke dalo")
-                    continue
-                f = msg.get("audio") or msg.get("voice") or (msg.get("document") if str(
-                    (msg.get("document") or {}).get("mime_type", "")).startswith(("audio", "video")) or str(
-                    (msg.get("document") or {}).get("file_name", "")).lower().endswith(AUDIO_EXT) else None)
-                if f:
-                    threading.Thread(target=receive_song, args=(f,)).start(); continue
-                if t and "instagram.com" in t and ("/audio/" in t or "/reel" in t):
-                    tg_text("Instagram links mujhe khulte nahi 🙏 (Instagram apps ko audio nahi deta).\n"
-                            "Song ka NAAM bhejo (jaise: song Interstellar) ya audio FILE bhejo 📎 - main use add kar dunga.")
-                    continue
-                if t and not t.startswith("/") and not msg.get("reply_to_message") and _has(
-                        " " + t.lower() + " ", "songs dikhao", "gaane dikhao", "gane dikhao", "mere songs", "my songs",
-                        "song list", "songs list", "kitne song", "kitne gaane"):
-                    pool = all_my_songs()
-                    tg_text(f"🎵 Aapke {len(pool)} songs (sab baari-baari use honge):\n" +
-                            "\n".join(f"{i}. {x['title']} - {x['display_artist']}" for i, x in enumerate(pool, 1))
-                            if pool else "Abhi koi song nahi. Song file bhejo 📎 ya likho: song piano")
-                    continue
-                if t and not t.startswith("/") and not msg.get("reply_to_message") and is_approve_all(t):
-                    threading.Thread(target=approve_all).start(); continue
-                if t and not t.startswith("/"):
-                    act, n = understand(t)
-                    if msg.get("reply_to_message"):
-                        k = card_for_reply(msg)
-                        if k and _has(" " + t.lower() + " ", *CAPTION_WORDS):   # only the caption changes
-                            threading.Thread(target=caption_reply, args=(k, t)).start(); continue
-                        if k and act in ("cp", "mu", "now", "no", "re", "ok"):
-                            threading.Thread(target=handle_decision, args=(f"{act}:{k}", "Telegram")).start()
-                            continue
-                        if not act:   # you replied with your own words -> corrected new card
-                            threading.Thread(target=from_hinglish, args=(t.strip(), "your edit (Telegram)")).start()
-                            continue
-                    if act in ("date", "range", "time"):
-                        threading.Thread(target=do_setting, args=(act, n)).start(); continue
-                    if act in ("today", "tomorrow", "perday", "more", "schedule", "status", "clear", "help"):
-                        if act in ("today", "tomorrow", "perday", "more") and n is None:
-                            tg_text("Kitni? Number ke saath likho, jaise: aaj 4 post"); continue
-                        threading.Thread(target=do_setting, args=(act, n)).start(); continue
-                    if act in ("cp", "mu", "now", "no", "re", "ok"):
-                        tg_text("Kis card ke liye? Us card pe ↩️ REPLY karke likho (card pe swipe karo)."); continue
-                if t.startswith("/quote "): threading.Thread(target=from_hinglish, args=(t[7:].strip(), "Telegram")).start()
-                elif t.startswith("/exact "): add_to_queue(t[7:].strip(), "Your exact text (Telegram)")
-                elif t.startswith("/run"): threading.Thread(target=daily_run).start()
-                elif t.startswith("/limit"):
-                    parts = t.split()
-                    if len(parts) == 2 and parts[1].isdigit() and 1 <= int(parts[1]) <= 25:
-                        st = load(SETTINGS_FILE, {}); st["daily_post_limit"] = int(parts[1]); save(SETTINGS_FILE, st)
-                        tg_text(f"👍 Now up to {parts[1]} posts per day.")
-                    else:
-                        tg_text(f"Current limit: {post_limit()} posts per day. Change it like: /limit 5")
-                elif t.startswith("/song "):
-                    threading.Thread(target=tg_song_search, args=(t[6:].strip(),)).start()
-                elif t.startswith("/mysongs"):
-                    fav, _, _ = music_prefs()
-                    tg_text("⭐ Your songs:\n" + "\n".join(f"• {v.get('title','?')} - {v.get('artist','')}" for v in fav.values())
-                            if fav else "No ⭐ songs yet. Search with: /song Interstellar")
-                elif t.startswith("/today"):
-                    parts = t.split()
-                    if len(parts) == 2 and parts[1].isdigit() and 0 <= int(parts[1]) <= 25:
-                        set_today(int(parts[1])); tg_text(f"👍 Today: {parts[1]} post(s). Tomorrow goes back to {post_limit()}.")
-                    else:
-                        tg_text(f"Today: {posts_for(dt.datetime.now(IST).date())} post(s). Change it like: /today 4")
-                elif t.startswith("/more"):
-                    parts = t.split(); n = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 20
-                    tg_text(f"Making {max(1, min(100, n))} new cards…"); threading.Thread(target=daily_run, args=(n,)).start()
-                elif t.startswith("/schedule"):
-                    pl = plan()
-                    tg_text("📅 Schedule:\n" + "\n".join(f"• {w}: {load(QUEUE_FILE, {})[k]['text'][:60]}" for k, w in pl[:25])
-                            if pl else "Nothing approved yet. Tap ✅ Approve on cards.")
-                elif t.strip() == "/clear":
-                    tg_text(f"🗑 Deleted {clear_cards()} waiting card(s). Old messages above won't work anymore.")
-                elif t.startswith("/cards"):
-                    n = resend_pending_to_telegram()
-                    tg_text(f"📬 Sent {n} waiting card(s)." if n else "No cards waiting. Send /run to make some.")
-                elif t.startswith("/status"):
-                    q = load(QUEUE_FILE, {}); today = dt.datetime.now(IST).date().isoformat()
-                    tg_text(f"📊 Posted today: {sum(1 for x in q.values() if x.get('posted_on') == today)} of {post_limit()}\n"
-                            f"Waiting for you: {sum(1 for x in q.values() if x.get('status') == 'pending')}")
-                elif t.startswith("/change ") and has_ai(): add_to_queue(change_line(t[8:].strip()), "Changed by you")
-                elif t and not t.startswith("/"):  # any normal message = an idea
-                    threading.Thread(target=from_hinglish, args=(t.strip(), "Telegram")).start()
-                elif t.startswith("/start") or t.startswith("/help"):
-                    tg_text(HELP_TEXT)
-                elif False:
-                    tg_text("✍️ Just type any idea in Hinglish (mistakes are fine) – I fix it and send English + Hindi cards\n"
-                            "↩️ Reply to any preview with your words – I make a corrected new card\n"
-                            "/quote <idea> – same as typing an idea\n"
-                            "/exact <text> – post exactly what you typed\n/run – make today's samples now\n"
-                            "/limit 5 – allow up to 5 posts per day\n/status – how many posted today\n/cards – send me all waiting cards again\n"
-                            "sab approve kar do – approve ALL waiting cards\n100 quote banao – make 100 cards\n/clear – delete all waiting cards\n/today 4 – posts for today only\n/more 20 – make 20 new cards\n/schedule – what posts when\n"
-                            "/song Interstellar – find a song and ⭐ it\n/mysongs – your ⭐ songs\n"
-                            "Buttons: ✅ Post · 🔄 Change (new version) · ❌ Reject")
+                try:
+                    tgt = route_to_page(u)
+                    if tgt: forward_to_page(tgt, u)
+                    else: handle_update(u)
+                except Exception as e:
+                    print("telegram update error", _hide(e)[:200], flush=True)
         except requests.exceptions.ReadTimeout:
             pass  # normal: no new Telegram messages in the last minute
         except Exception as e:
@@ -2017,6 +2143,15 @@ def _check():
 def portal_img(qid):
     item = load(QUEUE_FILE, {}).get(qid)
     return send_file(item["image"], mimetype="image/jpeg") if item else ("not found", 404)
+
+@app.post("/tg_update")
+def tg_update():
+    """The main agent passes on Telegram messages meant for this page (only from this computer)."""
+    if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
+    d = request.get_json(silent=True) or {}
+    if d.get("key") != _fwd_key(): return "no", 403
+    threading.Thread(target=handle_update, args=(d.get("update") or {},), daemon=True).start()
+    return "ok"
 
 @app.post("/act")
 def portal_act():
@@ -2320,7 +2455,8 @@ def set_today(n):
 def time_for(day):
     """Posting time for that day: your special time for that day, else your daily time, else 4 PM."""
     st = load(SETTINGS_FILE, {})
-    return st.get("time_override", {}).get(day.isoformat()) or st.get("post_time") or E("POST_TIME", "16:00")
+    return (st.get("time_override", {}).get(day.isoformat()) or st.get("post_time") or
+            (E("POST_TIMES", "").split(",")[0].strip() if E("POST_TIMES") else "") or E("POST_TIME", "16:00"))
 
 def nice_time(hhmm):
     return dt.datetime.strptime(hhmm, "%H:%M").strftime("%I:%M %p").lstrip("0")
@@ -2336,10 +2472,16 @@ def set_time(days, hhmm):
     save(SETTINGS_FILE, st)
 
 def slot_times(day):
+    st = load(SETTINGS_FILE, {}); n = posts_for(day)
+    fixed = [t.strip() for t in E("POST_TIMES", "").split(",") if t.strip()]
+    if fixed and not st.get("time_override", {}).get(day.isoformat()) and not st.get("post_time"):
+        out = [dt.datetime(day.year, day.month, day.day, *map(int, t.split(":")), tzinfo=IST) for t in fixed][:n]
+        while len(out) < n: out.append(out[-1] + dt.timedelta(minutes=int(E("POST_GAP_MIN", "15"))))
+        return out
     hh, mm = map(int, time_for(day).split(":"))
     start = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=IST)
     gap = int(E("POST_GAP_MIN", "15"))
-    return [start + dt.timedelta(minutes=gap * i) for i in range(posts_for(day))]
+    return [start + dt.timedelta(minutes=gap * i) for i in range(n)]
 
 def posted_on(day):
     return sum(1 for x in load(QUEUE_FILE, {}).values() if x.get("posted_on") == day.isoformat())
@@ -2505,7 +2647,9 @@ def approval_reminder(now=None):
     else:
         msg = f"🔔 {waiting} card(s) are waiting for your approval. ({sched} approved and scheduled.)"
     msg += "\nTap ✅ on the cards you like, or approve all of them here:"
-    tg_buttons(msg, [[("✅ Approve all", "all:ok"), ("📲 Show me the cards", "all:show")]])
+    sfx = f"@{PAGE}" if PAGE else ""
+    if PAGE: msg = f"[{E('PAGE_LABEL', '@' + PAGE)}] " + msg
+    tg_buttons(msg, [[("✅ Approve all", "all:ok" + sfx), ("📲 Show me the cards", "all:show" + sfx)]])
     return msg
 
 def caretaker():
@@ -2708,7 +2852,11 @@ if __name__ == "__main__":
         elif cmd == "--why": print(why_no_post())
         else: print("Use: --check | --reeltest | --lastposts | --run | --idea \"text\" | --exact \"text\" | --status")
         sys.exit(0)
-    if E("TELEGRAM_BOT_TOKEN"): threading.Thread(target=telegram_loop, daemon=True).start()
+    if port_busy(int(E("PORT", "2115"))):
+        print(f"Another copy is already running on port {E('PORT', '2115')} - this one stops.", flush=True)
+        time.sleep(60); sys.exit(0)
+    if E("TELEGRAM_BOT_TOKEN") and not PAGE: threading.Thread(target=telegram_loop, daemon=True).start()
+    if not PAGE: threading.Thread(target=run_pages, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=poster, daemon=True).start()
     with lock:   # remove any broken cards made by older versions

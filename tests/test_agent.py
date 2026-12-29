@@ -215,3 +215,40 @@ def test_page_keeps_its_own_files(tmp_path):
                          cwd=agent.HERE, capture_output=True, text=True).stdout.split()
     import shutil; shutil.rmtree(agent.HERE / "pages" / "testpage", ignore_errors=True)
     assert out == ["testpage", "testpage", "True"]
+
+def _make_page(name="inspires", port=2116, cards=None):
+    d = agent.HERE / "pages" / name; d.mkdir(parents=True, exist_ok=True)
+    (d / ".env").write_text(f"IG_USER_ID=123\nPORT={port}\n", encoding="utf-8")
+    (d / "queue.json").write_text(json.dumps(cards or {}), encoding="utf-8")
+    return d
+
+def test_same_bot_routes_to_second_page(monkeypatch):
+    import shutil
+    d = _make_page(cards={"abc12345": {"text": "x", "status": "pending", "tg_msgs": [501]}})
+    try:
+        monkeypatch.setattr(agent, "PAGE", "")
+        assert agent.other_pages() == {"inspires": 2116}
+        assert agent.route_to_page({"callback_query": {"data": "ok:abc12345"}}) == "inspires"
+        assert agent.route_to_page({"callback_query": {"data": "ok:zzzzzzzz"}}) is None
+        assert agent.route_to_page({"callback_query": {"data": "all:ok@inspires"}}) == "inspires"
+        assert agent.route_to_page({"callback_query": {"data": "all:ok"}}) is None
+        assert agent.route_to_page({"message": {"text": "caption badlo", "reply_to_message": {"message_id": 501}}}) == "inspires"
+        m = {"message": {"text": "page 2 aaj 3 post"}}
+        assert agent.route_to_page(m) == "inspires" and m["message"]["text"] == "aaj 3 post"
+        m = {"message": {"text": "inspires: 10 quote banao"}}
+        assert agent.route_to_page(m) == "inspires" and m["message"]["text"] == "10 quote banao"
+        assert agent.route_to_page({"message": {"text": "aaj 3 post"}}) is None      # main page by default
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+def test_fixed_post_times(monkeypatch):
+    monkeypatch.setenv("POST_TIMES", "06:00,14:00")
+    d = dt.date(2027, 1, 5)
+    assert [t.strftime("%H:%M") for t in agent.slot_times(d)] == ["06:00", "14:00"]
+
+def test_coloured_designs(tmp_path):
+    import designs
+    for style, col in (("bold", "red"), ("soft", "pink"), ("editorial", "deep blue")):
+        out = tmp_path / f"{style}.jpg"
+        designs.render_design(style, "Phone: 7 hours\nBooks: 0 minutes\nAnd we wonder why.", out, col, "– Digraj Singh Rajput")
+        im = Image.open(out); assert im.size == (1080, 1350)

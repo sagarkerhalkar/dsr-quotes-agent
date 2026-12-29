@@ -276,7 +276,7 @@ def test_portal_and_analytics_pages(monkeypatch):
         html = c.get("/").get_data(as_text=True)
         assert "@digraj.sir.inspires" in html and "Analytics" in html
         html = c.get("/analytics?all=1").get_data(as_text=True)
-        assert "Instagram keys not added yet" in html and "120" in html and "300" in html
+        assert "Instagram keys not added yet" in html and "120" in html and "300" in html and "Engagement" in html
         assert "Instagram keys not added yet" in c.get("/analytics").get_data(as_text=True)
         assert "/p/inspires/analytics" in html
     finally:
@@ -328,3 +328,21 @@ def test_every_approved_card_gets_a_different_random_song(monkeypatch):
 def test_song_player_link_is_fresh():
     assert agent.song_src({"audio_id": "123", "title": "Elevate", "artist": "X", "preview": "https://old"}).startswith("/song/123?")
     assert agent.song_src({"audio_id": "file:a.mp3", "preview": "/mymusic/a.mp3"}) == "/mymusic/a.mp3"
+
+def test_stats_refresh_saves_numbers(monkeypatch):
+    monkeypatch.setenv("IG_USER_ID", "1"); monkeypatch.setenv("IG_ACCESS_TOKEN", "t")
+    monkeypatch.setattr(agent, "STATS_FILE", agent.SETTINGS_FILE.parent / "stats.json")
+    class R:
+        def __init__(self, d): self.d = d
+        def json(self): return self.d
+    def fake(url, params=None, **k):
+        if url.endswith("/media"): return R({"data": [{"id": "9", "like_count": 5, "comments_count": 1, "media_type": "VIDEO"}]})
+        if url.endswith("/insights"): return R({"data": [{"name": "reach", "values": [{"value": 200}]},
+                                                         {"name": "views", "values": [{"value": 900}]}]})
+        return R({"username": "digrajsir.says", "followers_count": 5000, "media_count": 40})
+    monkeypatch.setattr(agent.requests, "get", fake)
+    agent.refresh_stats()
+    d = agent.ig_stats()
+    assert d["account"]["followers_count"] == 5000 and d["media"][0]["reach"] == 200 and d["media"][0]["views"] == 900
+    html = agent.app.test_client().get("/analytics").get_data(as_text=True)
+    assert "5,000" in html and "900" in html and "3.0%" in html

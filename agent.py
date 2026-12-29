@@ -2214,42 +2214,69 @@ def nav_html(active="cards"):
 
 _stats_cache = {"t": 0, "data": None}
 
+STATS_FILE = DATA / "stats_cache.json"
+
 def ig_stats():
-    """Followers + the last 12 posts with likes, comments, reach, saves, shares (cached 15 min)."""
-    if _stats_cache["data"] and time.time() - _stats_cache["t"] < 900: return _stats_cache["data"]
+    """Instant: the last saved numbers (refreshed in the background every 30 minutes)."""
+    d = load(STATS_FILE, {})
     q = load(QUEUE_FILE, {})
-    d = {"label": E("PAGE_LABEL") or ("@" + PAGE if PAGE else "@digrajsir.says"),
-         "agent": {"posted": sum(1 for x in q.values() if x.get("status") == "posted"),
-                   "waiting": sum(1 for x in q.values() if x.get("status") == "pending"),
-                   "approved": sum(1 for x in q.values() if x.get("status") == "scheduled"),
-                   "next": (plan() or [("", "-")])[0][1]}}
-    uid, tok = E("IG_USER_ID"), E("IG_ACCESS_TOKEN")
-    if not (uid and tok):
-        d["error"] = "Instagram keys not added yet"; return d
-    G = f"https://{E('IG_API_HOST', 'graph.facebook.com')}/v21.0"
+    d["label"] = E("PAGE_LABEL") or ("@" + PAGE if PAGE else "@digrajsir.says")
+    d["agent"] = {"posted": sum(1 for x in q.values() if x.get("status") == "posted"),
+                  "waiting": sum(1 for x in q.values() if x.get("status") == "pending"),
+                  "approved": sum(1 for x in q.values() if x.get("status") == "scheduled"),
+                  "next": (plan() or [("", "-")])[0][1]}
+    if not (E("IG_USER_ID") and E("IG_ACCESS_TOKEN")):
+        d["error"] = "Instagram keys not added yet"
+    elif not d.get("updated"):
+        d["error"] = "Getting the numbers from Instagram for the first time - refresh in a minute."
+        threading.Thread(target=refresh_stats, daemon=True).start()
+    return d
+
+_refreshing = threading.Lock()
+
+def refresh_stats():
+    """Followers + last 20 posts with likes, comments, views, reach, saves, shares, total interactions."""
+    if not _refreshing.acquire(blocking=False): return
     try:
-        acc = requests.get(f"{G}/{uid}", params={"fields": "username,followers_count,media_count", "access_token": tok},
-                           timeout=20).json()
+        uid, tok = E("IG_USER_ID"), E("IG_ACCESS_TOKEN")
+        if not (uid and tok): return
+        G = f"https://{E('IG_API_HOST', 'graph.facebook.com')}/{GV()}"
+        d = {"updated": dt.datetime.now(IST).strftime("%d %b, %I:%M %p")}
+        acc = requests.get(f"{G}/{uid}", params={"fields": "username,followers_count,follows_count,media_count",
+                                                  "access_token": tok}, timeout=20).json()
         if "error" in acc: raise RuntimeError(acc["error"].get("message", acc))
         d["account"] = acc
         media = requests.get(f"{G}/{uid}/media", params={
-            "fields": "id,caption,media_type,timestamp,like_count,comments_count,permalink,thumbnail_url,media_url",
-            "limit": 12, "access_token": tok}, timeout=25).json().get("data", [])
+            "fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink,"
+                      "thumbnail_url,media_url", "limit": 20, "access_token": tok}, timeout=25).json().get("data", [])
+        note = ""
         for m in media:
-            for metrics in ("reach,saved,shares,views", "reach,saved,shares", "reach"):
+            for metrics in ("views,reach,saved,shares,total_interactions", "reach,saved,shares,total_interactions",
+                            "reach,saved", "reach"):
                 r = requests.get(f"{G}/{m['id']}/insights", params={"metric": metrics, "access_token": tok},
                                  timeout=20).json()
                 if "error" not in r:
                     for it in r.get("data", []):
-                        m[it["name"]] = (it.get("values") or [{}])[0].get("value", it.get("total_value", {}).get("value"))
+                        v = (it.get("values") or [{}])[0].get("value")
+                        m[it["name"]] = v if v is not None else (it.get("total_value") or {}).get("value")
                     break
-            else:
-                d["insights_note"] = "Reach/saves need the 'instagram_manage_insights' permission on the token."
+                note = note or r["error"].get("message", "")[:160]
+            m["thumb"] = m.get("thumbnail_url") or m.get("media_url") or ""
+            m.pop("media_url", None); m.pop("thumbnail_url", None)
+        if note and not any(m.get("reach") is not None for m in media):
+            d["insights_note"] = ("Instagram didn't give reach/saves/shares: " + note +
+                                  " (the token needs the 'instagram_manage_insights' permission).")
         d["media"] = media
+        save(STATS_FILE, d)
     except Exception as e:
-        d["error"] = _hide(e)[:200]
-    _stats_cache.update(t=time.time(), data=d)
-    return d
+        old = load(STATS_FILE, {}); old["error"] = "Last refresh failed: " + _hide(e)[:160]; save(STATS_FILE, old)
+    finally:
+        _refreshing.release()
+
+def stats_loop():
+    time.sleep(40)
+    while True:
+        refresh_stats(); time.sleep(1800)
 
 @app.route("/p/<name>/", defaults={"path": ""}, methods=["GET", "POST"])
 @app.route("/p/<name>/<path:path>", methods=["GET", "POST"])
@@ -2299,6 +2326,16 @@ def song_audio(audio_id):
             return f"could not load the song: {_hide(e)[:120]}", 404
     return send_file(str(f), mimetype="audio/mp4")
 
+@app.post("/stats_refresh")
+def stats_refresh():
+    threading.Thread(target=refresh_stats, daemon=True).start()
+    if not PAGE:
+        for name, port in other_pages().items():
+            try: requests.post(f"http://127.0.0.1:{port}/stats_refresh", timeout=5)
+            except Exception: pass
+    time.sleep(8)
+    return redirect(request.referrer or "/analytics")
+
 @app.get("/stats.json")
 def stats_json():
     if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
@@ -2312,41 +2349,60 @@ def analytics():
         if not both and name != PAGE: continue
         try:
             d = (ig_stats() if name == PAGE else
-                 requests.get(f"http://127.0.0.1:{port}/stats.json", timeout=90).json())
+                 requests.get(f"http://127.0.0.1:{port}/stats.json", timeout=15).json())
         except Exception as e:
             d = {"label": label, "error": f"this page's agent isn't running ({_hide(e)[:60]})", "agent": {}}
         a, acc, media = d.get("agent", {}), d.get("account", {}), d.get("media", [])
-        tot = lambda k: sum(int(m.get(k) or 0) for m in media)
-        n = max(1, len(media))
-        tiles = [("Followers", acc.get("followers_count", "-")), ("Posts on Instagram", acc.get("media_count", "-")),
-                 ("Likes (last 12)", tot("like_count")), ("Comments (last 12)", tot("comments_count")),
-                 ("Reach (last 12)", tot("reach") or "-"), ("Saves (last 12)", tot("saved") or "-"),
-                 ("Shares (last 12)", tot("shares") or "-"), ("Avg likes / post", round(tot("like_count") / n, 1)),
+        num = lambda v: int(v) if isinstance(v, (int, float)) else 0
+        tot = lambda k: sum(num(m.get(k)) for m in media)
+        has = lambda k: any(m.get(k) is not None for m in media)
+        fmt = lambda v: f"{v:,}" if isinstance(v, int) else str(v)
+        def inter(m): return num(m.get("total_interactions")) or (num(m.get("like_count")) + num(m.get("comments_count"))
+                                                                   + num(m.get("saved")) + num(m.get("shares")))
+        def rate(m):
+            r = num(m.get("reach"))
+            return f"{100 * inter(m) / r:.1f}%" if r else "-"
+        best = max(media, key=lambda m: (num(m.get("views")) or num(m.get("reach")), inter(m)), default=None)
+        n = len(media)
+        tiles = [("Followers", fmt(acc.get("followers_count", "-"))), ("Posts on Instagram", fmt(acc.get("media_count", "-"))),
+                 (f"Views (last {n})", fmt(tot("views")) if has("views") else "-"),
+                 (f"Reach (last {n})", fmt(tot("reach")) if has("reach") else "-"),
+                 (f"Likes (last {n})", fmt(tot("like_count"))), (f"Comments (last {n})", fmt(tot("comments_count"))),
+                 (f"Saves (last {n})", fmt(tot("saved")) if has("saved") else "-"),
+                 (f"Shares (last {n})", fmt(tot("shares")) if has("shares") else "-"),
+                 ("Avg engagement", (f"{100 * sum(inter(m) for m in media) / max(1, tot('reach')):.1f}%" if tot("reach") else "-")),
                  ("Waiting for you", a.get("waiting", "-")), ("Approved & scheduled", a.get("approved", "-")),
                  ("Next post", a.get("next", "-"))]
         tiles_html = "".join(f"<div class=tile><div class=v>{escape(str(v))}</div><div class=k>{k}</div></div>" for k, v in tiles)
         rows = "".join(
-            f"<tr><td><a href='{escape(m.get('permalink', '#'))}' target=_blank>"
-            f"<img src='{escape(m.get('thumbnail_url') or m.get('media_url') or '')}' width=60></a></td>"
-            f"<td>{escape((m.get('timestamp') or '')[:10])}</td><td>{escape(m.get('media_type', '').title())}</td>"
-            f"<td style='max-width:340px'>{escape((m.get('caption') or '')[:90])}</td>"
-            f"<td>❤️ {m.get('like_count', 0)}</td><td>💬 {m.get('comments_count', 0)}</td><td>👀 {m.get('reach', '-')}</td>"
-            f"<td>🔖 {m.get('saved', '-')}</td><td>↗️ {m.get('shares', '-')}</td></tr>" for m in media)
+            f"<tr{' class=best' if m is best else ''}><td><a href='{escape(m.get('permalink', '#'))}' target=_blank>"
+            f"<img src='{escape(m.get('thumb') or '')}' width=64 height=80 style='object-fit:cover;border-radius:6px'></a></td>"
+            f"<td>{escape((m.get('timestamp') or '')[:10])}</td>"
+            f"<td>{escape((m.get('media_product_type') or m.get('media_type') or '').title())}</td>"
+            f"<td style='max-width:300px'>{escape((m.get('caption') or '')[:80])}</td>"
+            f"<td>{fmt(num(m.get('views'))) if m.get('views') is not None else '-'}</td>"
+            f"<td>{fmt(num(m.get('reach'))) if m.get('reach') is not None else '-'}</td>"
+            f"<td>{fmt(num(m.get('like_count')))}</td><td>{fmt(num(m.get('comments_count')))}</td>"
+            f"<td>{m.get('saved', '-')}</td><td>{m.get('shares', '-')}</td><td>{rate(m)}</td></tr>" for m in media)
         err = f"<p class=msg style='background:#4a2a1a'>⚠️ {escape(d['error'])}</p>" if d.get("error") else ""
-        note = f"<p><small>{escape(d['insights_note'])}</small></p>" if d.get("insights_note") else ""
+        note = f"<p><small>⚠️ {escape(d['insights_note'])}</small></p>" if d.get("insights_note") else ""
+        upd = f"<small style='color:#aaa'>Updated {escape(d['updated'])}</small>" if d.get("updated") else ""
         blocks.append(f"<h3>{escape(d.get('label') or label)}" + (f" · @{escape(acc.get('username', ''))}" if acc else "") +
-                      f"</h3>{err}<div class=tiles>{tiles_html}</div>{note}" +
-                      (f"<table><tr><th></th><th>Date</th><th>Type</th><th>Caption</th><th>Likes</th><th>Comments</th>"
-                       f"<th>Reach</th><th>Saves</th><th>Shares</th></tr>{rows}</table>" if rows else ""))
+                      f" {upd}</h3>{err}<div class=tiles>{tiles_html}</div>{note}" +
+                      (f"<table><tr><th></th><th>Date</th><th>Type</th><th>Caption</th><th>Views</th><th>Reach</th>"
+                       f"<th>Likes</th><th>Comments</th><th>Saves</th><th>Shares</th><th>Engagement</th></tr>{rows}</table>"
+                       f"<p><small>⭐ highlighted row = best post. Engagement = (likes + comments + saves + shares) ÷ reach.</small></p>"
+                       if rows else ""))
     return f"""<html><head><meta charset=utf-8><title>Analytics</title><meta http-equiv=refresh content=900>
 <style>body{{font-family:sans-serif;background:#111;color:#eee;padding:24px;max-width:1200px;margin:auto}}
 .tiles{{display:flex;flex-wrap:wrap;gap:10px}} .tile{{background:#1c1c1c;border:1px solid #333;border-radius:10px;
 padding:12px 16px;min-width:130px}} .v{{font-size:24px;font-weight:bold}} .k{{color:#aaa;font-size:13px}}
-table{{border-collapse:collapse;margin-top:14px;width:100%}} td,th{{padding:6px 10px;border-bottom:1px solid #333;
+table{{border-collapse:collapse;margin-top:14px;width:100%}} tr.best{{background:#1d2b1d}} td,th{{padding:6px 10px;border-bottom:1px solid #333;
 text-align:left;font-size:14px}} a{{color:#8ab4f8}} .msg{{padding:10px;border-radius:8px}}
 h3{{margin-top:30px}}</style></head><body>{nav_html('all' if both else 'analytics')}<h2>📊 Analytics - {'both channels' if both else escape(E('PAGE_LABEL') or ('@' + PAGE if PAGE else '@digrajsir.says'))}</h2>
-<p><small>Numbers from Instagram, refreshed every 15 minutes. Likes, comments, reach, saves and shares are for the
-last 12 posts.</small></p>{''.join(blocks)}</body></html>"""
+<p><small>Numbers from Instagram for the last 20 posts, refreshed by itself every 30 minutes - the page opens
+instantly. <form method=post action=/stats_refresh style=display:inline><button style='background:#333;color:#fff;border:0;
+border-radius:6px;padding:4px 10px;cursor:pointer'>🔄 Refresh now</button></form></small></p>{''.join(blocks)}</body></html>"""
 
 @app.get("/")
 def portal():
@@ -2972,6 +3028,22 @@ def unique_songs_once():
     st = load(SETTINGS_FILE, {}); st["unique_songs_v1"] = True; save(SETTINGS_FILE, st)
     if n: tg_text(f"🎵 Done: each of your {n} approved posts now has its own different song (picked at random).")
 
+def rerender_if_look_changed():
+    """If this channel's font/colours changed, redraw the cards still waiting or approved (same text)."""
+    sig = "|".join(E(k, "") for k in ("CARD_THEME", "CARD_FONT", "CARD_FONT_BOLD", "CARD_NAME", "CARD_HANDLE", "DESIGNS"))
+    st = load(SETTINGS_FILE, {})
+    if st.get("look_sig") == sig: return
+    q = load(QUEUE_FILE, {}); n = 0
+    for k, v in q.items():
+        if v.get("status") in ("pending", "scheduled") and v.get("image"):
+            try:
+                make_image(v["text"], Path(v["image"])); n += 1
+                for f in (Path(v["image"]).with_suffix(".mp4"),): f.unlink(missing_ok=True)
+            except Exception as e: print("redraw failed:", _hide(e), flush=True)
+    st = load(SETTINGS_FILE, {}); st["look_sig"] = sig; save(SETTINGS_FILE, st)
+    if n and st.get("look_sig_seen"): tg_text(f"🎨 New look: redrew {n} waiting/approved card(s).")
+    st["look_sig_seen"] = True; save(SETTINGS_FILE, st)
+
 def fix_music_once():
     """When the song list grows (e.g. saved songs imported), give waiting cards songs from the whole list."""
     n = len(all_my_songs()); st = load(SETTINGS_FILE, {})
@@ -3169,6 +3241,8 @@ if __name__ == "__main__":
     threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs(), fix_music_once(),
                                      unique_songs_once()), daemon=True).start()
     threading.Thread(target=caretaker, daemon=True).start()
+    threading.Thread(target=stats_loop, daemon=True).start()
+    threading.Thread(target=rerender_if_look_changed, daemon=True).start()
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only
     print(dt.datetime.now(IST).strftime("%d %b %H:%M"), f"DSR agent running. Status page: http://localhost:{port}", flush=True)

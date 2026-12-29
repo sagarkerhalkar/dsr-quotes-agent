@@ -1148,7 +1148,27 @@ def all_my_songs():
              for f in my_songs()]
     songs += [{"audio_id": i, "title": v.get("title", "?"), "display_artist": v.get("artist", ""),
                "download_url": v.get("preview", "")} for i, v in fav.items() if i not in block]
+    if len(songs) < int(E("MIN_SONGS", "8")):      # too few to rotate: add calm instrumentals the AI judge approved
+        have = {x["audio_id"] for x in songs}
+        songs += [x for x in extra_songs() if x["audio_id"] not in have and x["audio_id"] not in block]
     return songs
+
+EXTRA_SONGS = DATA / "music_extra.json"
+
+def extra_songs():
+    """Up to 15 motivating instrumentals (AI-checked: no DJ/party/concert), refreshed once a day."""
+    d = load(EXTRA_SONGS, {})
+    if (time.time() - d.get("t", 0) > 86400 or not d.get("list")) and music_on() and time.time() - d.get("tried", 0) > 3600:
+        d["tried"] = time.time(); save(EXTRA_SONGS, d)
+        try:
+            good = music_candidates()[:15]
+            d = {"t": time.time(), "tried": time.time(), "list": [
+                {"audio_id": str(a["audio_id"]), "title": a.get("title", "?"), "display_artist": a.get("display_artist", ""),
+                 "download_url": a.get("download_url", "")} for a in good]}
+            save(EXTRA_SONGS, d)
+        except Exception as e:
+            print("extra songs failed:", _hide(e)[:120], flush=True)
+    return d.get("list", [])
 
 def pick_music(quote, avoid=None):
     pool = all_my_songs()
@@ -2231,8 +2251,10 @@ def import_saved_songs(report=print):
 def auto_import_saved_songs():
     """At start: import again whenever saved_songs.json changed."""
     try:
-        if SAVED_SONGS.exists() and music_on() and \
-                load(SETTINGS_FILE, {}).get("saved_songs_mtime") != SAVED_SONGS.stat().st_mtime:
+        st = load(SETTINGS_FILE, {})
+        few = len(music_prefs()[0]) < 6 and time.time() - st.get("saved_retry", 0) > 86400   # last time the network failed?
+        if SAVED_SONGS.exists() and music_on() and (few or st.get("saved_songs_mtime") != SAVED_SONGS.stat().st_mtime):
+            st["saved_retry"] = time.time(); save(SETTINGS_FILE, st)
             import_saved_songs(report=lambda m: (print(m, flush=True), tg_text(m)))
     except Exception as e:
         print("saved songs import failed:", _hide(e), flush=True)

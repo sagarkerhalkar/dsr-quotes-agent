@@ -252,3 +252,10 @@ def test_coloured_designs(tmp_path):
         out = tmp_path / f"{style}.jpg"
         designs.render_design(style, "Phone: 7 hours\nBooks: 0 minutes\nAnd we wonder why.", out, col, "– Digraj Singh Rajput")
         im = Image.open(out); assert im.size == (1080, 1350)
+
+def test_few_songs_get_topped_up(monkeypatch):
+    agent.MY_MUSIC.mkdir()
+    for i in range(2): (agent.MY_MUSIC / f"song{i}.mp3").write_bytes(b"x")
+    monkeypatch.setattr(agent, "extra_songs", lambda: [{"audio_id": str(900 + i), "title": f"Calm {i}",
+                                                       "display_artist": "X", "download_url": ""} for i in range(10)])
+    assert len(agent.all_my_songs()) == 12

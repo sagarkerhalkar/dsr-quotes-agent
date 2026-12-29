@@ -16,4 +16,8 @@ Stop-ScheduledTask -TaskName "DSR Quotes Agent" -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   Where-Object { $_.CommandLine -like "*agent.py*" } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Get-ScheduledTask -TaskName "DSR Quotes Agent - *" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue
 & "$Here\install.ps1"
+# every extra page (pages\<name>\.env) restarts with the new code too
+Get-ChildItem "$Here\pages" -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path "$($_.FullName)\.env" } |
+  ForEach-Object { & "$Here\install.ps1" -Page $_.Name }

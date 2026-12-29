@@ -31,12 +31,33 @@ from render import render
 
 load_dotenv(Path(__file__).parent / ".env")  # works even when started by Windows at boot
 E = os.environ.get
-HERE = Path(__file__).parent
-OUT = HERE / "out"; OUT.mkdir(exist_ok=True)
-QUEUE_FILE = HERE / "queue.json"
-SEEN_FILE = HERE / "seen_videos.json"
+HERE = Path(__file__).parent          # the code + shared files (songs, quote bank, channels)
+# A second Instagram page runs as:  python agent.py --page inspires
+# Its own keys/settings are in pages/inspires/.env (they override the main .env) and its own cards,
+# schedule and learning are in pages/inspires/.
+PAGE = ""
+if "--page" in sys.argv:
+    _i = sys.argv.index("--page"); PAGE = sys.argv[_i + 1]; del sys.argv[_i:_i + 2]
+PAGE = PAGE or E("DSR_PAGE", "")
+DATA = HERE / "pages" / PAGE if PAGE else HERE
+if PAGE:
+    DATA.mkdir(parents=True, exist_ok=True)
+    load_dotenv(DATA / ".env", override=True)
+OUT = DATA / "out"; OUT.mkdir(exist_ok=True)
+QUEUE_FILE = DATA / "queue.json"
+SEEN_FILE = DATA / "seen_videos.json"
 
 TG = f"https://api.telegram.org/bot{E('TELEGRAM_BOT_TOKEN')}"
+
+def CHAT_IDS():
+    """Everyone who gets the cards and can approve: TELEGRAM_CHAT_ID (comma separated) + people added on Telegram."""
+    ids = [x.strip() for x in str(E("TELEGRAM_CHAT_ID", "")).split(",") if x.strip()]
+    try: extra = load(SETTINGS_FILE, {}).get("extra_chats", [])
+    except Exception: extra = []
+    return ids + [str(x) for x in extra if str(x) not in ids]
+
+def ADMIN_CHAT():
+    ids = CHAT_IDS(); return ids[0] if ids else ""
 GRAPH = "https://graph.facebook.com/v21.0"
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 
@@ -311,7 +332,7 @@ Return ONLY a JSON list of {n} strings."""
 
 # ---------------------------------------------------------------- learning from your choices
 # ✅ posted = liked (write more like these); ❌ rejected / 🔄 changed = disliked (never again, nothing similar)
-TASTE_FILE = HERE / "taste.json"
+TASTE_FILE = DATA / "taste.json"
 
 def taste():
     t = load(TASTE_FILE, {})
@@ -491,7 +512,7 @@ def ai(prompt, max_tokens=800, strong=False):
 claude = ai  # old name
 
 # ---- Quote bank: free, no key needed -----------------------------------------
-BANK_FILE, BANK_USED = HERE / "quotes_bank.json", HERE / "bank_used.json"
+BANK_FILE, BANK_USED = HERE / "quotes_bank.json", DATA / "bank_used.json"
 
 def from_bank(n, lang=None):
     bank = json.loads(BANK_FILE.read_text(encoding="utf-8"))
@@ -606,17 +627,18 @@ def send_preview(qid, text, path, source):
     song = (f"\n🎵 Music: {m['title']} - {m['artist']}" + (f"\n▶️ Listen: {m['preview']}" if m.get("preview") else "")) if m else ""
     it = load(QUEUE_FILE, {}).get(qid, {})
     capt = f"\n\n✍️ Caption:\n{full_caption(it)}" if it.get("caption") else ""
-    cap = f"New post for approval\n\n\"{text}\"{capt}\n{song}\n\nSource: {source}\nID: {qid}"
+    cap = f"New post for approval{(' - ' + E('PAGE_LABEL', '@' + PAGE)) if PAGE else ''}\n\n\"{text}\"{capt}\n{song}\n\nSource: {source}\nID: {qid}"
     if E("TELEGRAM_BOT_TOKEN"):
         kb = {"inline_keyboard": [[{"text": "✅ Approve", "callback_data": f"ok:{qid}"},
                                    {"text": "🔄 Change", "callback_data": f"re:{qid}"},
                                    {"text": "❌ Reject", "callback_data": f"no:{qid}"}]]
               + [[{"text": "✍️ New caption", "callback_data": f"cp:{qid}"}]
                  + ([{"text": "🎵 Change music", "callback_data": f"mu:{qid}"}] if m else [])]}
-        try:
+        for chat in CHAT_IDS():
+          try:
             for attempt in range(4):
                 with open(path, "rb") as f:
-                    r = requests.post(f"{TG}/sendPhoto", data={"chat_id": E("TELEGRAM_CHAT_ID"), "caption": cap[:1000],
+                    r = requests.post(f"{TG}/sendPhoto", data={"chat_id": chat, "caption": cap[:1000],
                                       "reply_markup": json.dumps(kb)}, files={"photo": f}).json()
                 wait = (r.get("parameters") or {}).get("retry_after")
                 if r.get("ok") or not wait: break
@@ -628,9 +650,9 @@ def send_preview(qid, text, path, source):
                 q2 = load(QUEUE_FILE, {})
                 if qid in q2:
                     q2[qid]["tg_msg"] = r["result"]["message_id"]
-                    q2[qid]["tg_msgs"] = (q2[qid].get("tg_msgs", []) + [r["result"]["message_id"]])[-20:]
+                    q2[qid]["tg_msgs"] = (q2[qid].get("tg_msgs", []) + [r["result"]["message_id"]])[-40:]
                     save(QUEUE_FILE, q2)
-        except Exception as e:
+          except Exception as e:
             print("TELEGRAM SEND FAILED for card", qid, ":", _hide(e), flush=True)
     if E("WHATSAPP_TOKEN"):
         if wa_window_open():
@@ -641,7 +663,7 @@ def send_preview(qid, text, path, source):
             wa_ping_template()
 
 # ---- Daily post limit (change from Telegram with /limit 5) -----------------
-SETTINGS_FILE = HERE / "settings.json"
+SETTINGS_FILE = DATA / "settings.json"
 
 def post_limit():
     return int(load(SETTINGS_FILE, {}).get("daily_post_limit") or E("DAILY_POST_LIMIT", "2"))
@@ -650,8 +672,8 @@ def post_limit():
 # A business number can send normal messages only within 24h of YOUR last message.
 # Outside that, it sends one approved template ("Samples ready - reply YES"),
 # keeps the previews waiting, and delivers them the moment you reply anything.
-HELD_FILE = HERE / "wa_held.json"
-LAST_IN_FILE = HERE / "wa_last_in.json"
+HELD_FILE = DATA / "wa_held.json"
+LAST_IN_FILE = DATA / "wa_last_in.json"
 _ping_sent = {"day": None}
 
 def wa_window_open():
@@ -677,8 +699,11 @@ def wa_user_replied():
 def tg_text(msg):
     if not E("TELEGRAM_BOT_TOKEN"): return False, "no TELEGRAM_BOT_TOKEN"
     try:
-        r = requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "text": msg}).json()
-        if not r.get("ok"): raise RuntimeError(r.get("description", r))
+        ok = []
+        for chat in CHAT_IDS():
+            r = requests.post(f"{TG}/sendMessage", data={"chat_id": chat, "text": msg}).json()
+            ok.append(r)
+        if not any(r.get("ok") for r in ok): raise RuntimeError(ok[0].get("description", ok[0]) if ok else "no TELEGRAM_CHAT_ID")
         return True, "sent"
     except Exception as e:
         err = _hide(e); print("TELEGRAM MESSAGE FAILED:", err, flush=True); return False, err
@@ -695,8 +720,9 @@ def tg_song_search(query):
         i = str(a["audio_id"]); _song_results[i] = a
         listen = f"\n▶️ {a['download_url']}" if a.get("download_url") else ""
         kb = {"inline_keyboard": [[{"text": "⭐ Use this song", "callback_data": f"sf:{i}"}]]}
-        requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "reply_markup": json.dumps(kb),
-                      "text": f"🎵 {a.get('title','?')} - {a.get('display_artist','')}{listen}"})
+        for chat in CHAT_IDS():
+            requests.post(f"{TG}/sendMessage", data={"chat_id": chat, "reply_markup": json.dumps(kb),
+                          "text": f"🎵 {a.get('title','?')} - {a.get('display_artist','')}{listen}"})
 
 def star_song(i):
     a = _song_results.get(i)
@@ -869,7 +895,7 @@ def post_to_instagram(path, caption):
 # ---------------------------------------------------------------- Reels with music
 # Instagram only allows music on Reels, and only with a "Facebook Login" token (IG_MUSIC_TOKEN).
 # The card becomes an 8-second Reel (the still card + a track from Instagram's music library).
-MUSIC_USED = HERE / "music_used.json"
+MUSIC_USED = DATA / "music_used.json"
 GV = lambda: E("GRAPH_VERSION", "v25.0")
 
 def music_on():
@@ -1206,7 +1232,8 @@ def publish(item, caption):
         try:
             ch = item.get("music")
             fav, _, _ = music_prefs()
-            if ch and fav and str(ch.get("audio_id")) not in fav: ch = None   # use one of YOUR ⭐ songs instead
+            if ch and fav and str(ch.get("audio_id")) not in fav and not str(ch.get("audio_id")).startswith("file:"):
+                ch = None   # use one of YOUR ⭐ songs instead (your own song files are always fine)
             chosen = {"audio_id": ch["audio_id"], "title": ch["title"], "display_artist": ch["artist"],
                       "download_url": ch.get("preview", "")} if ch else None
             if chosen and str(chosen["audio_id"]).startswith("file:"):
@@ -1678,6 +1705,33 @@ def is_style_msg(t):
     tl = " " + first + " "
     return _has(tl, *STYLE_GOOD_WORDS, *STYLE_BAD_WORDS, *STYLE_LIST_WORDS, *STYLE_RESET_WORDS)
 
+def ask_to_join(msg):
+    """Someone new opened the bot: tell them to wait, and ask the main person (first chat) to allow them."""
+    chat = msg.get("chat", {}); cid = str(chat.get("id", ""))
+    if not cid or chat.get("type") not in ("private", "group", "supergroup"): return
+    who = " ".join(x for x in (chat.get("first_name"), chat.get("last_name"), chat.get("title")) if x) or "Someone"
+    if chat.get("username"): who += f" (@{chat['username']})"
+    st = load(SETTINGS_FILE, {}); asked = st.setdefault("join_asked", [])
+    try:
+        requests.post(f"{TG}/sendMessage", data={"chat_id": cid, "text":
+                      "👋 Hi! I've asked the page owner to let you in. You'll get a message here once they tap ✅."})
+    except Exception: pass
+    if cid in asked: return
+    asked.append(cid); save(SETTINGS_FILE, st)
+    kb = {"inline_keyboard": [[{"text": f"✅ Add {who[:30]}", "callback_data": f"join:{cid}"}]]}
+    requests.post(f"{TG}/sendMessage", data={"chat_id": ADMIN_CHAT(), "reply_markup": json.dumps(kb), "text":
+                  f"🙋 {who} opened this bot and wants to get the cards and approve posts.\n"
+                  f"Tap ✅ to add them. (If you don't know them, just ignore this.)"})
+
+def add_chat(cid, by):
+    if by != ADMIN_CHAT(): return tg_text("Only the main account can add people.")
+    st = load(SETTINGS_FILE, {}); ex = st.setdefault("extra_chats", [])
+    if cid not in ex: ex.append(cid)
+    st["join_asked"] = [x for x in st.get("join_asked", []) if x != cid]; save(SETTINGS_FILE, st)
+    requests.post(f"{TG}/sendMessage", data={"chat_id": cid, "text":
+                  "✅ You're added! You'll now get every card here and can ✅ approve / ❌ reject. Send /help for the menu."})
+    tg_text(f"✅ Added. {len(CHAT_IDS())} Telegram accounts now get the cards.")
+
 def card_for_reply(msg):
     rep_to = msg.get("reply_to_message") or {}
     rid = rep_to.get("message_id")
@@ -1701,9 +1755,11 @@ def telegram_loop():
                 offset = u["update_id"] + 1
                 if "callback_query" in u:
                     cq = u["callback_query"]
-                    if str(cq["message"]["chat"]["id"]) != str(E("TELEGRAM_CHAT_ID")): continue
+                    if str(cq["message"]["chat"]["id"]) not in CHAT_IDS(): continue
                     requests.post(f"{TG}/answerCallbackQuery", data={"callback_query_id": cq["id"]})
-                    if cq["data"] == "all:ok":
+                    if cq["data"].startswith("join:"):
+                        add_chat(cq["data"][5:], str(cq["message"]["chat"]["id"]))
+                    elif cq["data"] == "all:ok":
                         threading.Thread(target=approve_all).start()
                     elif cq["data"] == "all:show":
                         threading.Thread(target=resend_pending_to_telegram).start()
@@ -1712,7 +1768,9 @@ def telegram_loop():
                     else:
                         handle_decision(cq["data"], "Telegram")
                 msg = u.get("message", {})
-                if str(msg.get("chat", {}).get("id")) != str(E("TELEGRAM_CHAT_ID")): continue
+                if msg and str(msg.get("chat", {}).get("id")) not in CHAT_IDS():
+                    ask_to_join(msg); continue
+                if not msg: continue
                 t = msg.get("text", "") or msg.get("caption", "")
                 if t and not t.startswith("/") and _has(" " + t.lower() + " ", *WHY_WORDS):
                     threading.Thread(target=lambda: tg_text(why_no_post())).start(); continue
@@ -1815,7 +1873,7 @@ def telegram_loop():
         except requests.exceptions.ReadTimeout:
             pass  # normal: no new Telegram messages in the last minute
         except Exception as e:
-            print("telegram error", str(e)[:150], flush=True); time.sleep(5)
+            print("telegram error", _hide(e)[:150], flush=True); time.sleep(5)
 
 # ---------------------------------------------------------------- WhatsApp webhook (Flask)
 app = Flask(__name__)
@@ -1911,14 +1969,14 @@ def portal():
     rows = "".join(f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in _status_rows().items())
     msg = _flash.pop("msg", "") ; _flash["msg"] = ""
     form = lambda action, field: (f"<form method=post action=/{action}><input type=hidden name=t value={T}>{field}")
-    return f"""<html><head><meta charset=utf-8><title>DSR Agent</title><meta http-equiv=refresh content={10 if PROGRESS["busy"] else 60}>
+    return f"""<html><head><meta charset=utf-8><title>DSR Agent{(' - ' + PAGE) if PAGE else ''}</title><meta http-equiv=refresh content={10 if PROGRESS["busy"] else 60}>
 <style>body{{font-family:sans-serif;background:#111;color:#eee;padding:24px;max-width:1100px;margin:auto}}
 td{{padding:6px 14px;border-bottom:1px solid #333}} .card{{display:inline-block;vertical-align:top;width:300px;
 background:#1c1c1c;border:1px solid #333;border-radius:12px;padding:10px;margin:8px}} .card img{{width:100%;border-radius:8px}}
 button{{color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer;font-size:14px}}
 input[type=text]{{width:70%;padding:9px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}
 .msg{{background:#1f3b26;padding:10px;border-radius:8px}} h3{{margin-top:28px}}</style></head><body>
-<h2>DSR Quotes Agent</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
+<h2>DSR Quotes Agent{(' - ' + escape(E('PAGE_LABEL', '@' + PAGE))) if PAGE else ''}</h2>{f"<p class=msg>{escape(msg)}</p>" if msg else ""}
 <table>{rows}</table>
 {(f"<p class=msg>⏳ Making samples… {escape(PROGRESS['step'])} (cards appear one by one, page refreshes every 10 s)</p>") if PROGRESS["busy"] else ""}
 <h3>Waiting for approval ({len(pending)})</h3>
@@ -2416,8 +2474,8 @@ def tg_buttons(msg, rows):
     if not E("TELEGRAM_BOT_TOKEN"): return False
     kb = {"inline_keyboard": [[{"text": l, "callback_data": d} for l, d in row] for row in rows]}
     try:
-        return requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"), "text": msg,
-                             "reply_markup": json.dumps(kb)}, timeout=30).json().get("ok", False)
+        return any([requests.post(f"{TG}/sendMessage", data={"chat_id": chat, "text": msg,
+                    "reply_markup": json.dumps(kb)}, timeout=30).json().get("ok", False) for chat in CHAT_IDS()])
     except Exception as e:
         print("TELEGRAM BUTTONS FAILED:", _hide(e), flush=True); return False
 
@@ -2534,7 +2592,7 @@ def cli_check():
     def t_telegram():
         me = requests.get(f"{TG}/getMe", timeout=20).json()
         if not me.get("ok"): raise RuntimeError(me.get("description", me))
-        r = requests.post(f"{TG}/sendMessage", data={"chat_id": E("TELEGRAM_CHAT_ID"),
+        r = requests.post(f"{TG}/sendMessage", data={"chat_id": ADMIN_CHAT(),
                           "text": "✅ Test message from the computer. Telegram works!"}, timeout=20).json()
         if not r.get("ok"): raise RuntimeError("bot OK but can't message you: " + r.get("description", "") +
                                                " (send /start to your bot, and check TELEGRAM_CHAT_ID)")

@@ -4,11 +4,20 @@
 #
 # Run ONCE, in PowerShell opened "as Administrator", inside this folder:
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
+# A second Instagram page (its keys in pages\<name>\.env):
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Page inspires
+param([string]$Page = "")
 
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Here
 $TaskName = "DSR Quotes Agent"
+$PageArg = ""; $Log = "agent.log"; $Runner = "run_agent.bat"
+if ($Page) {
+    $TaskName = "DSR Quotes Agent - $Page"; $PageArg = " --page $Page"
+    $Log = "pages\$Page\agent.log"; $Runner = "run_agent_$Page.bat"
+    if (-not (Test-Path "$Here\pages\$Page\.env")) { Write-Host "Missing pages\$Page\.env" -ForegroundColor Red; exit 1 }
+}
 
 function Say($t, $c = "Cyan") { Write-Host $t -ForegroundColor $c }
 
@@ -44,7 +53,7 @@ if (-not (Test-Path "$Here\.env")) {
     Say "     Notepad will open. Paste each key after its = sign, press Ctrl+S, then CLOSE Notepad." Yellow
     Start-Process notepad "$Here\.env" -Wait
 }
-$envText = Get-Content "$Here\.env" -Raw
+$envText = (Get-Content "$Here\.env" -Raw) + "`n" + $(if ($Page) { Get-Content "$Here\pages\$Page\.env" -Raw } else { "" })
 foreach ($k in "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IG_USER_ID", "IG_ACCESS_TOKEN") {
     if ($envText -notmatch "(?m)^$k=\S+") { Say "     Missing: $k  (open .env in Notepad and fill it, then run this again)" Red; exit 1 }
 }
@@ -58,17 +67,17 @@ cd /d "$Here"
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 :loop
-echo ---- start %date% %time% ---- >> agent.log
-"$py" -u agent.py >> agent.log 2>&1
-echo ---- stopped %date% %time%, restarting in 15s ---- >> agent.log
+echo ---- start %date% %time% ---- >> $Log
+"$py" -u agent.py$PageArg >> $Log 2>&1
+echo ---- stopped %date% %time%, restarting in 15s ---- >> $Log
 ping -n 16 127.0.0.1 >nul
 goto loop
 "@
-Set-Content -Path "$Here\run_agent.bat" -Value $runner -Encoding ASCII
+Set-Content -Path "$Here\$Runner" -Value $runner -Encoding ASCII
 
 # 5. Scheduled task: at startup, as SYSTEM (no login needed), restart on failure, no time limit
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-$action    = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$Here\run_agent.bat`"" -WorkingDirectory $Here
+$action    = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$Here\$Runner`"" -WorkingDirectory $Here
 $trigger   = New-ScheduledTaskTrigger -AtStartup
 $trigger.Delay = "PT1M"   # wait 1 minute after boot so the internet is ready
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest

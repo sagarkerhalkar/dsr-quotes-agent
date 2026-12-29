@@ -3,6 +3,7 @@
 Instagram's own size: 1080 x 1350 (4:5). Everything stays inside the centre
 so nothing gets cut when the profile grid shows posts as 3:4 rectangles.
 """
+import os
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -48,7 +49,13 @@ def render(text, out, font_path=None):
     paras = [p for p in paras if p] or [""]
     text = " ".join(paras)
     font_path = font_path or (HINDI_FONT if is_hindi(text) else FONT)
-    img = Image.new("RGB", (W, H), "black")
+    # Each page can have its own look (set in its .env): CARD_THEME=white|black, CARD_NAME, CARD_HANDLE, CARD_AVATAR
+    white = os.environ.get("CARD_THEME", "black").lower() == "white"
+    bg, fg, sub = ("white", "#0f1419", "#536471") if white else ("black", "white", "#e7e7e7")
+    name = os.environ.get("CARD_NAME", NAME); handle = os.environ.get("CARD_HANDLE", HANDLE)
+    avatar = Path(os.environ.get("CARD_AVATAR", "")) if os.environ.get("CARD_AVATAR") else A / "avatar.png"
+    if not avatar.is_absolute(): avatar = HERE / avatar
+    img = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(img)
 
     # Bigger text for short quotes, smaller for long ones - always readable in the grid
@@ -69,21 +76,21 @@ def render(text, out, font_path=None):
     block = header_h + gap + int(sum(lh * (0.5 if l is None else 1) for l in lines))
     top = max(150, (H - block) // 2 - 20)   # centred, a touch above the middle
 
-    pic, mask = circle(Image.open(A / "avatar.png").convert("RGB"), av)
+    pic, mask = circle(Image.open(avatar).convert("RGB"), av)
     img.paste(pic, (LEFT, top), mask)
     tx = LEFT + av + 28
-    d.text((tx, top + 18), NAME, font=name_f, fill="white")
-    nw = d.textlength(NAME, font=name_f)
+    d.text((tx, top + 18), name, font=name_f, fill=fg)
+    nw = d.textlength(name, font=name_f)
     badge, bmask = circle(Image.open(A / "badge.png").convert("RGB"), 40)
     img.paste(badge, (int(tx + nw + 14), top + 20), bmask)
-    d.text((tx, top + 72), HANDLE, font=handle_f, fill="#e7e7e7")
+    d.text((tx, top + 72), handle, font=handle_f, fill=sub)
 
     # Quote
     y = top + header_h + gap
     for line in lines:
         if line is None:
             y += lh // 2; continue
-        d.text((LEFT, y), line, font=f, fill="white")
+        d.text((LEFT, y), line, font=f, fill=fg)
         y += lh
 
     img.save(out, quality=95)

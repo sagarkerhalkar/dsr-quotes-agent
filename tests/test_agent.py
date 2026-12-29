@@ -195,3 +195,23 @@ def test_old_cards_get_songs_from_the_whole_list(monkeypatch):
 def test_never_posts_only_hashtags(monkeypatch):
     monkeypatch.setattr(agent, "write_caption", lambda t: "A real caption paragraph written for this card.")
     assert agent.full_caption({"text": "q", "caption": ""}).startswith("A real caption")
+
+# ---------------- second page + several Telegram people ----------------
+def test_many_telegram_chats(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "111, 222")
+    agent.save(agent.SETTINGS_FILE, {"extra_chats": ["333"]})
+    assert agent.CHAT_IDS() == ["111", "222", "333"] and agent.ADMIN_CHAT() == "111"
+
+def test_white_card(tmp_path, monkeypatch):
+    monkeypatch.setenv("CARD_THEME", "white"); monkeypatch.setenv("CARD_HANDLE", "@digraj.sir.inspires")
+    out = tmp_path / "w.jpg"; render.render("You can start late and still win.", out)
+    im = Image.open(out).convert("L")
+    assert im.getpixel((20, 20)) > 240 and im.getextrema()[0] < 60     # white page, dark text
+
+def test_page_keeps_its_own_files(tmp_path):
+    import subprocess, sys
+    code = ("import agent,sys; print(agent.PAGE, agent.QUEUE_FILE.parent.name, agent.MY_MUSIC.parent == agent.HERE)")
+    out = subprocess.run([sys.executable, "-c", f"import sys; sys.argv=['agent.py','--page','testpage']; {code}"],
+                         cwd=agent.HERE, capture_output=True, text=True).stdout.split()
+    import shutil; shutil.rmtree(agent.HERE / "pages" / "testpage", ignore_errors=True)
+    assert out == ["testpage", "testpage", "True"]

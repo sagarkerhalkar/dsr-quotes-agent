@@ -14,3 +14,5 @@ out/*.mp4
 music_prefs.json
 taste.json
 my_music/
+pages/
+run_agent_*.bat

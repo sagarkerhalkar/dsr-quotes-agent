@@ -212,7 +212,7 @@ def test_page_keeps_its_own_files(tmp_path):
     import subprocess, sys
     code = ("import agent,sys; print(agent.PAGE, agent.QUEUE_FILE.parent.name, agent.MY_MUSIC.parent == agent.HERE)")
     out = subprocess.run([sys.executable, "-c", f"import sys; sys.argv=['agent.py','--page','testpage']; {code}"],
-                         cwd=agent.HERE, capture_output=True, text=True).stdout.split()
+                         cwd=agent.HERE, capture_output=True, text=True).stdout.strip().splitlines()[-1].split()
     import shutil; shutil.rmtree(agent.HERE / "pages" / "testpage", ignore_errors=True)
     assert out == ["testpage", "testpage", "True"]
 
@@ -310,7 +310,7 @@ def test_second_page_never_uses_main_instagram_account(tmp_path):
     try:
         code = "import sys; sys.argv=['agent.py','--page','safetest']; import agent; print(repr(agent.E('IG_USER_ID')), agent.E('PORT'))"
         env = dict(__import__("os").environ, IG_USER_ID="MAIN_ACCOUNT", IG_ACCESS_TOKEN="MAIN_TOKEN", PORT="2115")
-        out = subprocess.run([sys.executable, "-c", code], cwd=agent.HERE, env=env, capture_output=True, text=True).stdout.split()
+        out = subprocess.run([sys.executable, "-c", code], cwd=agent.HERE, env=env, capture_output=True, text=True).stdout.strip().splitlines()[-1].split()
         assert out == ["None", "2199"]
     finally:
         shutil.rmtree(d, ignore_errors=True)

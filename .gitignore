@@ -16,3 +16,6 @@ taste.json
 my_music/
 pages/
 run_agent_*.bat
+song_cache/
+music_extra.json
+main.conf

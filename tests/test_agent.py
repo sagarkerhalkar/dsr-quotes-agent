@@ -314,3 +314,17 @@ def test_second_page_never_uses_main_instagram_account(tmp_path):
         assert out == ["None", "2199"]
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+def test_every_approved_card_gets_a_different_random_song(monkeypatch):
+    monkeypatch.setattr(agent, "all_my_songs", lambda: [{"audio_id": str(i), "title": f"S{i}", "display_artist": "A",
+                                                        "download_url": "u"} for i in range(10)])
+    monkeypatch.setattr(agent, "_queues_everywhere", lambda: [agent.load(agent.QUEUE_FILE, {})])
+    agent.save(agent.QUEUE_FILE, {f"c{i}": {"text": "t", "status": "pending", "made_at": str(i),
+                                            "music": {"audio_id": "0"}} for i in range(8)})
+    agent.approve_all()
+    songs = [v["music"]["audio_id"] for v in agent.load(agent.QUEUE_FILE, {}).values()]
+    assert len(set(songs)) == 8          # 8 approved posts, 8 different songs
+
+def test_song_player_link_is_fresh():
+    assert agent.song_src({"audio_id": "123", "title": "Elevate", "artist": "X", "preview": "https://old"}).startswith("/song/123?")
+    assert agent.song_src({"audio_id": "file:a.mp3", "preview": "/mymusic/a.mp3"}) == "/mymusic/a.mp3"

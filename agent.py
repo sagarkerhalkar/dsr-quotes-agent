@@ -39,6 +39,9 @@ PAGE = ""
 if "--page" in sys.argv:
     _i = sys.argv.index("--page"); PAGE = sys.argv[_i + 1]; del sys.argv[_i:_i + 2]
 PAGE = PAGE or E("DSR_PAGE", "")
+if not PAGE and (HERE / "main.conf").exists():      # main channel's look settings (not secret), e.g. CARD_FONT
+    for _k, _v in dotenv_values(HERE / "main.conf").items():
+        if _v: os.environ[_k] = _v
 DATA = HERE / "pages" / PAGE if PAGE else HERE
 if PAGE:
     DATA.mkdir(parents=True, exist_ok=True)
@@ -118,11 +121,53 @@ def add_to_queue(text, source):
 
 _music_down = {"until": 0}
 
+def _queues_everywhere():
+    """This channel's cards + every other channel's cards (to keep songs different across channels)."""
+    out = [load(QUEUE_FILE, {})]
+    files = [HERE / "queue.json"] + list((HERE / "pages").glob("*/queue.json")) if (HERE / "pages").exists() else [HERE / "queue.json"]
+    for f in files:
+        if f.resolve() != Path(QUEUE_FILE).resolve():
+            try: out.append(json.loads(f.read_text(encoding="utf-8")))
+            except Exception: pass
+    return out
+
+def unique_song(exclude_qid=None, avoid=None):
+    """A RANDOM song that no other approved card (on either channel) and none of the last posts is using.
+    When every song is taken, the least-used one is picked."""
+    import random
+    pool = all_my_songs()
+    if not pool: return None
+    uses, recent = {}, set()
+    for q in _queues_everywhere():
+        posted = sorted([v for v in q.values() if v.get("status") == "posted"], key=lambda v: v.get("posted_on", ""))
+        for v in posted[-6:]: recent.add(str((v.get("music") or {}).get("audio_id")))
+        for k, v in q.items():
+            if k != exclude_qid and v.get("status") in ("scheduled", "pending") and v.get("music"):
+                a = str(v["music"].get("audio_id")); uses[a] = uses.get(a, 0) + (3 if v.get("status") == "scheduled" else 1)
+    ids = [str(x["audio_id"]) for x in pool if str(x["audio_id"]) != str(avoid)] or [str(x["audio_id"]) for x in pool]
+    free = [i for i in ids if i not in uses and i not in recent]
+    if free: pick = random.choice(free)
+    else:
+        low = min(uses.get(i, 0) + (5 if i in recent else 0) for i in ids)
+        pick = random.choice([i for i in ids if uses.get(i, 0) + (5 if i in recent else 0) == low])
+    return next(x for x in pool if str(x["audio_id"]) == pick)
+
+def give_unique_song(qid):
+    """On ✅ approve: this card gets its own random song (different from every other approved card)."""
+    m = unique_song(exclude_qid=qid)
+    if not m: return None
+    info = {"audio_id": str(m["audio_id"]), "title": m.get("title", "?"), "artist": m.get("display_artist", ""),
+            "preview": ("/mymusic/" + Path(m["local"]).name) if m.get("local") else (m.get("download_url") or "")}
+    with lock:
+        q = load(QUEUE_FILE, {})
+        if qid in q: q[qid]["music"] = info; save(QUEUE_FILE, q)
+    return info
+
 def attach_music(qid, text, avoid=None):
     """Pick the song now, so you can see/hear it before approving."""
     try:
-        if not music_on() or time.time() < _music_down["until"]: return None
-        m = pick_music(text, avoid=avoid)
+        if (not music_on() and not all_my_songs()) or time.time() < _music_down["until"]: return None
+        m = unique_song(exclude_qid=None, avoid=avoid) or pick_music(text, avoid=avoid)
         if not m: return None
         info = {"audio_id": str(m["audio_id"]), "title": m.get("title", "?"),
                 "artist": m.get("display_artist", ""),
@@ -687,6 +732,16 @@ def send_preview(qid, text, path, source):
             time.sleep(1.1)                         # max ~1 photo per second keeps Telegram happy
             if not r.get("ok"): raise RuntimeError(r.get("description", r))
             print("telegram: sent card", qid, flush=True)
+            if m and E("TG_SEND_SONG", "1") == "1":     # the song itself, under the card, so you can listen in Telegram
+                try:
+                    sf = Path(song_file({**m, "display_artist": m.get("artist", ""), "download_url": m.get("preview", "")})
+                              if music_on() else _song_from_main(m))
+                    with open(sf, "rb") as af:
+                        requests.post(f"{TG}/sendAudio", data={"chat_id": chat, "title": m.get("title", "song"),
+                                      "performer": m.get("artist", ""), "reply_to_message_id": r["result"]["message_id"]},
+                                      files={"audio": (sf.stem + ".m4a", af, "audio/mp4")}, timeout=120)
+                except Exception as e:
+                    print("telegram: song not sent:", _hide(e)[:120], flush=True)
             with lock:
                 q2 = load(QUEUE_FILE, {})
                 if qid in q2:
@@ -1164,7 +1219,8 @@ def all_my_songs():
         songs += [x for x in extra_songs() if x["audio_id"] not in have and x["audio_id"] not in block]
     return songs
 
-EXTRA_SONGS = DATA / "music_extra.json"
+EXTRA_SONGS = HERE / "music_extra.json"     # shared by both channels
+SONG_CACHE = HERE / "song_cache"             # downloaded songs, shared by both channels
 
 def extra_songs():
     """Up to 15 motivating instrumentals (AI-checked: no DJ/party/concert), refreshed once a day."""
@@ -1229,6 +1285,23 @@ def pick_music(quote, avoid=None):
             print("music pick by AI failed, using first:", str(e)[:100], flush=True)
     save(MUSIC_USED, (used + [str(choice["audio_id"])])[-200:])
     return choice
+
+def _song_from_main(m):
+    """A channel without its own music key gets the song file through the main channel."""
+    SONG_CACHE.mkdir(exist_ok=True)
+    f = SONG_CACHE / f"{re.sub(r'[^0-9A-Za-z_.-]', '', str(m.get('audio_id')))}.m4a"
+    if f.exists() and f.stat().st_size > 20000: return f
+    r = requests.get(f"http://127.0.0.1:{main_port()}/song/{m.get('audio_id')}",
+                     params={"t": m.get("title", ""), "a": m.get("artist", ""), "u": m.get("preview", "")}, timeout=120)
+    if r.status_code != 200: raise RuntimeError(r.text[:80])
+    f.write_bytes(r.content); return f
+
+def song_src(m):
+    """Portal player address for a card's song (own files play directly; Instagram songs via /song/...)."""
+    if str(m.get("audio_id", "")).startswith("file:") or str(m.get("preview", "")).startswith("/mymusic/"):
+        return m.get("preview") or "/mymusic/" + str(m["audio_id"])[5:]
+    from urllib.parse import urlencode
+    return f"/song/{m.get('audio_id')}?" + urlencode({"t": m.get("title", ""), "a": m.get("artist", ""), "u": m.get("preview", "")})
 
 def song_file(music):
     """Download the chosen song. Instagram's links expire, so if the saved one fails, fetch a fresh one."""
@@ -1338,8 +1411,10 @@ def handle_decision(data, who):
         if action == "ok":   # ✅ Approve = add to the posting queue
             item["status"] = "scheduled"; item["sched_order"] = time.time(); save(QUEUE_FILE, q)
             if item.get("caption"): remember_caption("liked", item["caption"])
+            song = give_unique_song(qid)
             when = next((w for k2, w in plan() if k2 == qid), None)
-            return notify(f"📅 Approved ({who}). It will post {when or 'soon'}. "
+            return notify(f"📅 Approved ({who}). It will post {when or 'soon'}"
+                          + (f" with 🎵 {song['title']}" if song else "") + ". "
                           f"Queue: {sum(1 for x in q.values() if x.get('status') == 'scheduled')} card(s).")
         if action == "now": action = "ok"   # 🚀 Post now = the old immediate posting
         if action == "ok" and music_on() and not music_prefs()[0] and E("MUSIC_AUTO", "1") != "1":
@@ -1469,6 +1544,8 @@ def approve_all(who="Telegram"):
                 if v.get("caption"): remember_caption("liked", v["caption"])
         save(QUEUE_FILE, q)
     if not n: return notify("Koi waiting card nahi hai. Likho: 50 quote banao")
+    for k, v in sorted(load(QUEUE_FILE, {}).items(), key=lambda kv: kv[1].get("sched_order", 0)):
+        if v.get("status") == "scheduled": give_unique_song(k)     # every approved post: its own random song
     pl = plan()
     last = pl[-1][1] if pl else "?"
     notify(f"✅ {n} cards approve ho gaye ({who}). Roz {post_limit()} post jayengi - aakhri post: {last}.\n"
@@ -2204,6 +2281,24 @@ def page_proxy(name, path):
         headers["Location"] = pre + loc if loc.startswith("/") else loc
     return Response(body, status=r.status_code, headers=headers)
 
+@app.get("/song/<audio_id>")
+def song_audio(audio_id):
+    """Plays the song in the portal. Downloads it once (fresh link) and keeps it on this computer."""
+    SONG_CACHE.mkdir(exist_ok=True)
+    f = SONG_CACHE / f"{re.sub(r'[^0-9A-Za-z_.-]', '', audio_id)}.m4a"
+    if not (f.exists() and f.stat().st_size > 20000):
+        m = {"audio_id": audio_id, "title": request.args.get("t", ""), "artist": request.args.get("a", ""),
+             "preview": request.args.get("u", "")}
+        try:
+            if music_on(): f.write_bytes(Path(song_file(m)).read_bytes())
+            else:        # this channel has no music key: ask the main channel to fetch it
+                r = requests.get(f"http://127.0.0.1:{main_port()}/song/{audio_id}", params=request.args, timeout=120)
+                if r.status_code != 200: raise RuntimeError(r.text[:80])
+                f.write_bytes(r.content)
+        except Exception as e:
+            return f"could not load the song: {_hide(e)[:120]}", 404
+    return send_file(str(f), mimetype="audio/mp4")
+
 @app.get("/stats.json")
 def stats_json():
     if request.remote_addr not in ("127.0.0.1", "::1"): return "no", 403
@@ -2271,7 +2366,7 @@ def portal():
         f"<small style='color:#8ab4f8'>{escape(HASHTAGS())}</small><br><button style='background:#555'>💾 Save caption</button></form>"
         f"{btn(k,'cp','✍️ New caption','#0969da')}<br><br>"
         + (f"<p>🎵 <b>{escape(v['music']['title'])}</b> - {escape(v['music']['artist'])}</p>"
-           + (f"<audio controls preload=none data-max='{E("REEL_SECONDS","8")}' src='{escape(v['music']['preview'])}' style='width:100%'></audio><br><small>Plays the {E("REEL_SECONDS","8")} seconds used in the post</small>" if v['music'].get('preview') else "")
+           + (f"<audio controls preload=none data-max='{E("REEL_SECONDS","8")}' src='{escape(song_src(v['music']))}' style='width:100%'></audio><br><small>Plays the {E("REEL_SECONDS","8")} seconds used in the post</small>" if v['music'].get('preview') else "")
            + f"{btn(k,'mu','🎵 Change music','#6639ba')}<br><br>" if v.get("music") else
            ("<p>🎵 <i>No song yet - <a href=/music style='color:#8ab4f8'>⭐ choose your songs</a>, then click 🎵 below.</i></p>"
             + f"{btn(k,'mu','🎵 Add my song','#6639ba')}<br><br>" if music_on() else ""))
@@ -2867,6 +2962,16 @@ def caretaker():
         except Exception as e:
             print("caretaker:", _hide(e), flush=True)
 
+def unique_songs_once():
+    """Once: every already-approved card gets its own random song (no repeats)."""
+    st = load(SETTINGS_FILE, {})
+    if st.get("unique_songs_v1"): return
+    q = load(QUEUE_FILE, {}); n = 0
+    for k, v in sorted(q.items(), key=lambda kv: kv[1].get("sched_order", 0)):
+        if v.get("status") == "scheduled" and give_unique_song(k): n += 1
+    st = load(SETTINGS_FILE, {}); st["unique_songs_v1"] = True; save(SETTINGS_FILE, st)
+    if n: tg_text(f"🎵 Done: each of your {n} approved posts now has its own different song (picked at random).")
+
 def fix_music_once():
     """When the song list grows (e.g. saved songs imported), give waiting cards songs from the whole list."""
     n = len(all_my_songs()); st = load(SETTINGS_FILE, {})
@@ -3061,7 +3166,8 @@ if __name__ == "__main__":
         if bad: save(QUEUE_FILE, q); print(f"removed {bad} broken card(s)", flush=True)
     threading.Thread(target=lambda: (time.sleep(25), self_test()), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(20), token_watch()), daemon=True).start()
-    threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs(), fix_music_once()), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(15), auto_import_saved_songs(), fix_music_once(),
+                                     unique_songs_once()), daemon=True).start()
     threading.Thread(target=caretaker, daemon=True).start()
     port = int(E("PORT", "2115"))
     host = "0.0.0.0" if E("WHATSAPP_TOKEN") else "127.0.0.1"  # status page: this computer only

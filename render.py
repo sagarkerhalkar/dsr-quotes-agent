@@ -48,7 +48,8 @@ def render(text, out, font_path=None):
     paras = [" ".join(p.split()) for p in str(text).replace("\\n", "\n").split("\n")]
     paras = [p for p in paras if p] or [""]
     text = " ".join(paras)
-    font_path = font_path or (HINDI_FONT if is_hindi(text) else FONT)
+    font_path = font_path or (HINDI_FONT if is_hindi(text) else
+                              (str(A / os.environ["CARD_FONT"]) if os.environ.get("CARD_FONT") else FONT))
     # Each page can have its own look (set in its .env): CARD_THEME=white|black, CARD_NAME, CARD_HANDLE, CARD_AVATAR
     white = os.environ.get("CARD_THEME", "black").lower() == "white"
     bg, fg, sub = ("white", "#0f1419", "#536471") if white else ("black", "white", "#e7e7e7")
@@ -71,7 +72,8 @@ def render(text, out, font_path=None):
 
     # Header (photo, name, blue tick, handle)
     av = 124
-    name_f, handle_f = ImageFont.truetype(BOLD, 40), ImageFont.truetype(BOLD, 31)
+    bold_path = str(A / os.environ["CARD_FONT_BOLD"]) if os.environ.get("CARD_FONT_BOLD") else BOLD
+    name_f, handle_f = ImageFont.truetype(bold_path, 40), ImageFont.truetype(bold_path, 31)
     header_h, gap = av, 64
     block = header_h + gap + int(sum(lh * (0.5 if l is None else 1) for l in lines))
     top = max(150, (H - block) // 2 - 20)   # centred, a touch above the middle

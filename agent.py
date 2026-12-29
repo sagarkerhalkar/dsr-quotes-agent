@@ -50,6 +50,13 @@ if PAGE:
         if (DATA / _f).exists():
             for _k, _v in dotenv_values(DATA / _f).items():
                 if _v not in (None, ""): os.environ[_k] = _v
+    # double safety: anything still equal to the MAIN page's Instagram keys is removed
+    _main = dotenv_values(HERE / ".env") if (HERE / ".env").exists() else {}
+    for _k in ("IG_USER_ID", "IG_ACCESS_TOKEN", "IG_MUSIC_TOKEN", "IG_API_HOST"):
+        if _k in os.environ and _main.get(_k) and os.environ[_k] == _main.get(_k) and _k != "IG_API_HOST":
+            os.environ.pop(_k)
+    print(f"page '{PAGE}': own Instagram account {'SET' if E('IG_USER_ID') else 'not set yet'}, "
+          f"music key {'SET' if E('IG_MUSIC_TOKEN') else 'not set'}", flush=True)
 OUT = DATA / "out"; OUT.mkdir(exist_ok=True)
 QUEUE_FILE = DATA / "queue.json"
 SEEN_FILE = DATA / "seen_videos.json"
@@ -1286,6 +1293,10 @@ def post_reel(img_path, caption, quote, chosen=None, publish_it=True, step=lambd
 
 def publish(item, caption):
     """Reel with music if the music token is set; otherwise (or if that fails) a normal photo post."""
+    if PAGE:
+        _main = dotenv_values(HERE / ".env") if (HERE / ".env").exists() else {}
+        if not E("IG_USER_ID") or E("IG_USER_ID") == _main.get("IG_USER_ID"):
+            raise RuntimeError("this page's own Instagram account isn't set - not posting (it would go to the wrong page)")
     if music_on():
         try:
             ch = item.get("music")

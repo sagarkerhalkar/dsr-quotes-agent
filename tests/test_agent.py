@@ -396,3 +396,8 @@ def test_second_page_may_share_the_facebook_key_but_not_the_account(tmp_path):
     finally:
         shutil.rmtree(d, ignore_errors=True)
         if not had: main_env.unlink()
+
+def test_cut_off_ai_reply_still_gives_lines():
+    raw = '```json\n["The people who are meant for you will never make you beg.", "the new rich:\\n- calm mornings\\n- real friends", "Some people only lov'
+    got = agent.parse_lines(raw)
+    assert got[0].startswith("The people who are meant") and got[1].startswith("the new rich:")

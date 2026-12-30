@@ -355,12 +355,17 @@ def looks_clean(t):
 
 def parse_lines(raw):
     """Read a list of lines from the AI's reply, cleaned and checked."""
+    whole = raw
     raw = raw[raw.find("["): raw.rfind("]") + 1]
     try:
         items = json.loads(raw)
     except Exception:
-        import ast
-        items = ast.literal_eval(raw)                          # Python-style lists with single quotes
+        try:
+            import ast
+            items = ast.literal_eval(raw)                      # Python-style lists with single quotes
+        except Exception:                                      # cut-off reply: take every complete "..." string
+            items = [json.loads('"' + m + '"') for m in re.findall(r'"((?:[^"\\]|\\.){8,})"', whole)]
+    if isinstance(items, str): items = [items]
     out = []
     for x in items:
         t = clean_line(x)
@@ -418,7 +423,8 @@ Do NOT repeat or closely copy any of these recent lines:
 Return ONLY a JSON list of {n} strings."""
 
 # A page can have its own writer: pages/<name>/voice.txt (rules) and caption.txt (caption prompt)
-if (DATA / "voice.txt").exists() and PAGE:
+OWN_VOICE = bool(PAGE and (DATA / "voice.txt").exists())
+if OWN_VOICE:
     VOICE = (DATA / "voice.txt").read_text(encoding="utf-8")
     ORIGINAL_PROMPT = """{voice}
 TASK: Write {n} NEW, ORIGINAL quotes following every rule above. Spread them across at least 3 pillars and
@@ -535,9 +541,15 @@ def write_original(n):
 def _write_original_batch(n, extra_avoid=()):
     avoid = "\n".join("- " + t for t in list(recent_texts()) + list(extra_avoid)[-60:]) or "(none yet)"
     hindi = "none (English only)" if ENGLISH_ONLY else E("HINDI_SHARE", "1 in 5")
-    raw = ai(ORIGINAL_PROMPT.format(voice=voice_now(), n=min(30, n * 3), hindi=hindi, avoid=avoid), max_tokens=3000)
     seen = set(recent_texts(500)) | set(extra_avoid)
-    lines = [t for t in parse_lines(raw) if t not in seen]
+    lines = []
+    for attempt in range(2):
+        try:
+            raw = ai(ORIGINAL_PROMPT.format(voice=voice_now(), n=min(20, n * 2), hindi=hindi, avoid=avoid), max_tokens=8000)
+            lines = [t for t in parse_lines(raw) if t not in seen]
+        except Exception as e:
+            print("AI writing attempt failed:", _hide(e)[:120], flush=True)
+        if lines: break
     return polish(lines, best=n)[:n]
 
 def write_quotes(title, text, n=3):
@@ -677,7 +689,11 @@ def daily_run(n=None):
         print("daily_run error, using quote bank:", str(e)[:200], flush=True)
         made = sum(1 for x in load(QUEUE_FILE, {}).values()
                    if x.get("status") == "pending" and x.get("made_at", "") >= PROGRESS["since"].isoformat())
-        for q in from_bank(max(0, int(E("QUOTES_PER_DAY", "10")) - made)): add_to_queue(q, "Quote bank")
+        if not OWN_VOICE:
+            for q in from_bank(max(0, int(E("QUOTES_PER_DAY", "10")) - made)): add_to_queue(q, "Quote bank")
+        else:
+            notify("⏳ The AI writer was busy, so I made fewer cards. I'll try again in 30 minutes.")
+            threading.Timer(1800, daily_run).start()
     finally:
         PROGRESS.update(busy=False, step="")
 
@@ -717,8 +733,11 @@ def _daily_run():
                 add_to_queue(q, "AI original idea"); made += 1
         except Exception as e:
             print("AI original ideas failed:", str(e)[:150], flush=True)
-    progress("adding the rest from the quote bank")
-    if made < target:  # not enough new videos: fill the rest from the quote bank
+    if made < target and OWN_VOICE:   # this page has its own writer: never use the DSR quote bank
+        notify(f"⏳ Made {made} of {target} cards - the AI writer was busy. I'll try again in 30 minutes.")
+        threading.Timer(1800, daily_run, kwargs={"n": target - made}).start()
+    elif made < target:  # not enough new videos: fill the rest from the quote bank
+        progress("adding the rest from the quote bank")
         for q in from_bank(target - made): add_to_queue(q, "Quote bank"); made += 1
 
 # ---------------------------------------------------------------- 3. Previews (Telegram + WhatsApp)
@@ -1383,7 +1402,19 @@ def post_reel(img_path, caption, quote, chosen=None, publish_it=True, step=lambd
     with open(vid, "rb") as f:
         u = requests.post(up_url, headers={"Authorization": f"OAuth {tok}", "offset": "0",
                                            "file_size": str(vid.stat().st_size)}, data=f, timeout=300)
-    if u.status_code >= 400: raise RuntimeError(f"step 4 (video upload) failed: {u.text[:200]}")
+    if u.status_code >= 400:
+        # Instagram sometimes refuses the direct upload ("ProcessingFailedError"): give it a public link instead
+        step("     direct upload refused - trying again with a video link")
+        try:
+            with open(vid, "rb") as f:
+                link = requests.post("https://catbox.moe/user/api.php", data={"reqtype": "fileupload"},
+                                     files={"fileToUpload": (vid.name, f, "video/mp4")}, timeout=120).text.strip()
+            if not link.startswith("https://"): raise RuntimeError(link[:120])
+            c = requests.post(f"{G}/{ig}/media", data={"media_type": "REELS", "video_url": link, "caption": caption,
+                                                        "share_to_feed": "true", "access_token": tok}).json()
+            if "id" not in c: raise RuntimeError(str(c.get("error", {}).get("message", c)))
+        except Exception as e:
+            raise RuntimeError(f"step 4 (video upload) failed: {u.text[:150]} / link upload: {_hide(e)[:120]}")
     step("5/5 waiting for Instagram to process it (up to 5 min)")
     for _ in range(60):  # wait up to ~5 minutes for Instagram to process the video
         st = requests.get(f"{G}/{c['id']}", params={"fields": "status_code,status", "access_token": tok}).json()
@@ -3067,8 +3098,8 @@ def scheduler():
         now = dt.datetime.now(IST)
         if (now.hour, now.minute) == (hh, mm) and last != now.date():
             last = now.date()
-            left = sum(1 for x in load(QUEUE_FILE, {}).values() if x.get("status") == "scheduled")
-            if left < post_limit() * 3:
+            waiting = sum(1 for x in load(QUEUE_FILE, {}).values() if x.get("status") == "pending")
+            if waiting < int(E("MAX_WAITING", "25")):          # fresh cards every morning to choose from
                 threading.Thread(target=daily_run).start()
         time.sleep(30)
 
